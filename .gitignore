@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+.venv/
+fixtures/verbose/
+*.om
+tsdb-*/
+diagrams/node_modules/
+.DS_Store
+.env
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Virtual environments
+venv/
+
+# Node
+node_modules/
+dist/
+
+# Archives
+*.zip

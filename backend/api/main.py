@@ -1,10 +1,15 @@
 """FastAPI surface for the Person 3 (backend & agent) lane.
 
-Endpoints
----------
+Fixtures are re-scanned on every request, so a scenario file added after the
+server started (beyond ``A``-``R``) is listed and runnable immediately.
+
+Endpoint list
+-------------
 ``GET    /api/health``                       liveness probe
-``GET    /api/scenarios``                    available scenario IDs (A-R)
+``GET    /api/scenarios``                    available scenario IDs (dynamic scan)
 ``POST   /api/scenarios/{scenario_id}/run``  run one scenario end to end
+``POST   /api/scenarios/run-custom``         run any scenario id with BYOK options
+``GET    /api/llm/status``                   provider availability + BYOK flag
 ``GET    /api/history``                      recent persisted runs
 ``DELETE /api/history``                       clear stored runs for a clean demo
 ``POST   /incidents``                        open a tracked incident (§12)
@@ -22,8 +27,20 @@ The endpoints stay thin: observation, attribution and persistence live in
 This module only translates HTTP to those calls and promotes the runner's
 ``details`` into the AGENTS §7 API <-> UI contract (``sli``, ``exclusions``,
 ``attribution``, ``safety_refusals``, ``history``, ``trajectory``,
-``autonomy_level``, ``narrative``) so the frontend never needs the runner's
-internal layout.
+``autonomy_level``, ``narrative``) plus the AI Detective Mode fields
+(``confidence``, ``connected_dots``, ``recommended_solution``) so the
+frontend never needs the runner's internal layout.
+
+Bring-your-own-key (BYOK)
+-------------------------
+Run endpoints accept an optional per-request LLM key through the ``X-API-Key``
+header, an ``Authorization: Bearer <key>`` header, or a ``{"api_key": ...}``
+body field (with an optional ``{"model": ...}`` override).  Priority: header
+first, then Bearer, then body; without any of them the server ``.env`` keys
+(``GEMINI_API_KEY`` -> ``GROQ_API_KEY`` -> ``LLM_API_KEY``) apply, and with no
+key at all the briefing stays deterministic offline.  The key is used only
+for the outbound LLM request: it is never stored in SQLite, never echoed in a
+response, and never logged.
 
 §12 validation order (``POST /incidents/{iid}/actions``)
 --------------------------------------------------------
@@ -63,7 +80,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Header, Query
 from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -73,12 +90,16 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from backend.adapters.llm_summarizer import llm_status as llm_provider_status
 from backend.adapters.sqlite_store import SqliteStore
 from backend.worker.runner import run_scenario
 
 _FIXTURES_DIR = _REPO_ROOT / "fixtures"
-_SCENARIO_IDS: tuple[str, ...] = tuple(
-    chr(code) for code in range(ord("A"), ord("R") + 1)
+#: Any single letter A-Z qualifies as a scenario id.  New scenario files added
+#: by teammates (``S``, ``T``, ...) are picked up by the dynamic scan without
+#: a code change; named variants (``http2``) stay out of the listing.
+_SCENARIO_IDS: frozenset[str] = frozenset(
+    chr(code) for code in range(ord("A"), ord("Z") + 1)
 )
 _COMPACT_FIXTURE = re.compile(r"^scenario-([A-Za-z])\.compact\.json$")
 _ADVANCED_FIXTURE = re.compile(r"^scenario-([A-Za-z])\.json$")
@@ -87,6 +108,7 @@ _CITED_INCIDENT_LETTER = re.compile(r"\bINC-([A-Za-z])(?:[0-9]\w*)?\b")
 _FIXTURE_DIRECTORIES: tuple[tuple[Path, re.Pattern[str]], ...] = (
     (_FIXTURES_DIR / "corrected", _COMPACT_FIXTURE),
     (_FIXTURES_DIR, _COMPACT_FIXTURE),
+    (_FIXTURES_DIR, _ADVANCED_FIXTURE),
     (_FIXTURES_DIR / "advanced", _ADVANCED_FIXTURE),
 )
 _DEFAULT_SLO_OBJECTIVE = 0.999
@@ -98,8 +120,11 @@ def available_scenarios() -> list[str]:
     """Return the sorted, deduplicated scenario letters that have a fixture.
 
     Scans ``fixtures/corrected/`` (Part II errata take precedence), ``fixtures/``
-    (Part I compact) and ``fixtures/advanced/``.  Only single letters ``A``-``R``
-    qualify, so named variants such as ``http2`` are not reported as scenarios.
+    (Part I compact AND advanced-style ``scenario-<X>.json``) and
+    ``fixtures/advanced/``.  Any single letter ``A``-``Z`` qualifies, so a
+    scenario file a teammate adds after the server started (``S``, ``T``, ...)
+    is listed on the next request without a restart or a code change.  Named
+    variants such as ``http2`` are not reported as scenarios.
 
     ``fixtures/agentic/*.json`` (the LLM fault-replay set) is included as well:
     a letter is derived structurally from the file name when it follows
@@ -271,12 +296,36 @@ def _attribution_block(
     }
 
 
+def _confidence_block(report: Mapping[str, Any]) -> dict[str, Any]:
+    """The deterministic confidence bar, promoted verbatim (or an honest gap)."""
+    confidence = report.get("confidence")
+    if (
+        isinstance(confidence, Mapping)
+        and isinstance(confidence.get("percent"), int)
+        and 0 <= confidence["percent"] <= 100
+        and confidence.get("label") in {"HIGH", "MEDIUM", "LOW"}
+        and isinstance(confidence.get("reasons"), list)
+    ):
+        return {
+            "percent": confidence["percent"],
+            "label": confidence["label"],
+            "reasons": list(confidence["reasons"]),
+        }
+    return {
+        "percent": 0,
+        "label": "LOW",
+        "reasons": ["confidence scoring is unavailable for this run"],
+    }
+
+
 def build_incident_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     """Return the runner report plus the AGENTS §7 API <-> UI contract fields.
 
     Every value is copied from the persisted decision or the fixture-derived
     ``details``; nothing is invented.  The runner's original keys are preserved,
-    so existing callers keep working.
+    so existing callers keep working.  The AI Detective Mode fields
+    (``confidence``, ``connected_dots``, ``recommended_solution``) are always
+    present so the frontend can render the confidence bar unconditionally.
     """
     payload = dict(report)
     raw_details = payload.get("details")
@@ -290,6 +339,11 @@ def build_incident_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     payload["safety_refusals"] = list(details.get("safety_refusals") or [])
     payload["history"] = list(details.get("history") or [])
     payload["trajectory"] = list(details.get("trajectory") or [])
+    payload["confidence"] = _confidence_block(payload)
+    payload["connected_dots"] = [
+        str(dot) for dot in (payload.get("connected_dots") or []) if str(dot).strip()
+    ]
+    payload["recommended_solution"] = str(payload.get("recommended_solution") or "")
     return payload
 
 
@@ -345,6 +399,67 @@ class AutonomyRequest(BaseModel):
     """Body for ``POST /api/autonomy`` - ``L0`` engages the kill switch."""
 
     level: Literal["L0", "L1", "L2", "L3"]
+
+
+class RunScenarioRequest(BaseModel):
+    """Optional body for the run endpoints (BYOK).
+
+    ``api_key``/``model`` let a caller use their own provider key from any
+    machine.  Both are optional; the key is forwarded to the outbound LLM
+    request only and never persisted, echoed or logged.
+    """
+
+    api_key: str | None = Field(None, min_length=1, max_length=1024)
+    model: str | None = Field(None, min_length=1, max_length=128)
+
+
+class RunCustomScenarioRequest(RunScenarioRequest):
+    """Body for ``POST /api/scenarios/run-custom`` (any scenario id + BYOK)."""
+
+    scenario_id: str = Field(min_length=1, max_length=16)
+
+
+def _request_llm_credentials(
+    x_api_key: str | None,
+    authorization: str | None,
+    body: RunScenarioRequest | None,
+) -> tuple[str | None, str | None]:
+    """Resolve the per-request BYOK key and model override.
+
+    Priority: ``X-API-Key`` header -> ``Authorization: Bearer <key>`` ->
+    ``{"api_key": ...}`` body field.  The model override comes from the body.
+    Returns ``(api_key, model)`` with either entry ``None``.
+    """
+    key: str | None = (x_api_key or "").strip() or None
+    if key is None and authorization and authorization.lower().startswith("bearer "):
+        key = authorization[7:].strip() or None
+    if key is None and body is not None:
+        key = (body.api_key or "").strip() or None
+    model: str | None = None
+    if body is not None:
+        model = (body.model or "").strip() or None
+    return key, model
+
+
+def _run_and_respond(
+    scenario_id: str,
+    *,
+    llm_api_key: str | None,
+    llm_model: str | None,
+) -> Any:
+    """Run one scenario and translate the outcome to HTTP (shared handler)."""
+    try:
+        report = run_scenario(
+            scenario_id.strip(), llm_api_key=llm_api_key, llm_model=llm_model
+        )
+    except Exception as exc:  # noqa: BLE001 - translate any failure to HTTP
+        return _error_response(
+            500,
+            "run_failed",
+            "the scenario runner raised an unexpected error",
+            f"{type(exc).__name__}: {exc}",
+        )
+    return build_incident_payload(report)
 
 
 def _autonomy_level(store: SqliteStore) -> str:
@@ -466,23 +581,63 @@ def create_app() -> FastAPI:
             max_length=16,
             description="Scenario letter, for example A",
         ),
+        body: RunScenarioRequest | None = None,
+        x_api_key: str | None = Header(
+            default=None,
+            alias="X-API-Key",
+            description="Optional per-request LLM key (BYOK); never stored or logged",
+        ),
+        authorization: str | None = Header(
+            default=None,
+            description='Optional "Authorization: Bearer <key>" (BYOK)',
+        ),
     ) -> Any:
         """Run one scenario end to end and return its incident report.
 
+        The LLM key is resolved per request (``X-API-Key`` header, Bearer
+        header, or ``{"api_key": ...}`` body) with the server ``.env`` keys as
+        fallback; with no key at all the briefing stays deterministic offline.
         Unknown or unreadable fixtures still return HTTP 200 with
         ``status: "NO_DATA"`` and a reason, so the UI can show the gap instead
         of treating it as a server error.
         """
-        try:
-            report = run_scenario(scenario_id.strip())
-        except Exception as exc:  # noqa: BLE001 - translate any failure to HTTP
-            return _error_response(
-                500,
-                "run_failed",
-                "the scenario runner raised an unexpected error",
-                f"{type(exc).__name__}: {exc}",
-            )
-        return build_incident_payload(report)
+        llm_api_key, llm_model = _request_llm_credentials(
+            x_api_key, authorization, body
+        )
+        return _run_and_respond(
+            scenario_id, llm_api_key=llm_api_key, llm_model=llm_model
+        )
+
+    @app.post("/api/scenarios/run-custom", tags=["scenarios"])
+    def run_custom_scenario_endpoint(
+        body: RunCustomScenarioRequest,
+        x_api_key: str | None = Header(
+            default=None,
+            alias="X-API-Key",
+            description="Optional per-request LLM key (BYOK); never stored or logged",
+        ),
+        authorization: str | None = Header(
+            default=None,
+            description='Optional "Authorization: Bearer <key>" (BYOK)',
+        ),
+    ) -> Any:
+        """Run any scenario id (including new letters) with BYOK options.
+
+        Identical contract to ``POST /api/scenarios/{id}/run`` but the scenario
+        id arrives in the JSON body, so callers can script
+        ``{"scenario_id": "S", "api_key": "...", "model": "..."}``.
+        """
+        llm_api_key, llm_model = _request_llm_credentials(
+            x_api_key, authorization, body
+        )
+        return _run_and_respond(
+            body.scenario_id, llm_api_key=llm_api_key, llm_model=llm_model
+        )
+
+    @app.get("/api/llm/status", tags=["system"])
+    def llm_status_endpoint() -> dict[str, Any]:
+        """Provider availability + BYOK support; never exposes key material."""
+        return llm_provider_status()
 
     @app.get("/api/history", tags=["history"])
     def history(

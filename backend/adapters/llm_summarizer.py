@@ -151,13 +151,45 @@ def _as_float(value: Any) -> float | None:
     return float(value)
 
 
+def _cause_text(value: Any) -> str:
+    """Render the verified root cause as one plain-English line.
+
+    The core engine reports the cause as a dict (``service``/``field``/
+    ``previous_value``/``current_value``/``commit_sha``); the legacy fallback
+    reports a plain string.  Both shapes must read like a briefing, never
+    like a Python ``repr`` of a dict.
+    """
+    if not isinstance(value, Mapping):
+        return _one_line(value)
+    service = _one_line(value.get("service") or value.get("object_name"), 64)
+    field = _one_line(value.get("field"), 128)
+    before = _one_line(value.get("previous_value"), 48)
+    after = _one_line(value.get("current_value"), 48)
+    commit = _one_line(value.get("commit_sha") or value.get("commit"), 20)
+    pieces: list[str] = []
+    if service and field and before and after:
+        pieces.append(f"{service} changed {field} from {before} to {after}")
+    elif service and field:
+        pieces.append(f"{service} changed {field}")
+    elif service:
+        pieces.append(f"a configuration change on {service}")
+    elif field:
+        pieces.append(field)
+    if commit:
+        pieces.append(f"in commit {commit}")
+    text = " ".join(pieces)
+    if not text:
+        text = _one_line(value.get("summary") or value.get("mechanism"))
+    return text
+
+
 def _decision_sentences(decision: Mapping[str, Any]) -> list[str]:
     """Build the 2-3 verified fact sentences used by the offline fallback."""
     scenario = _one_line(decision.get("scenario_id"), 32)
     status = _status_text(decision)
     slo_breached = bool(decision.get("slo_breached"))
     sli = _as_float(decision.get("real_customer_sli"))
-    cause = _one_line(decision.get("root_cause"))
+    cause = _cause_text(decision.get("root_cause"))
     guard = _one_line(decision.get("safety_reason")).rstrip(" .")
 
     if scenario:
@@ -515,6 +547,28 @@ def _self_test() -> int:
         (
             "guard re-adds verified status",
             "ATTRIBUTED" in _guard_summary(decision, "A rollback was proposed."),
+        ),
+        (
+            "dict root cause renders plain-English",
+            _cause_text(
+                {
+                    "service": "ledger-service",
+                    "field": "trafficPolicy.connectionPool.tcp.maxConnections",
+                    "previous_value": "200",
+                    "current_value": "20",
+                    "commit_sha": "a41f9c2",
+                }
+            )
+            == "ledger-service changed "
+            "trafficPolicy.connectionPool.tcp.maxConnections from 200 to 20 "
+            "in commit a41f9c2",
+        ),
+        (
+            "dict root cause never shows a Python repr",
+            "{"
+            not in _cause_text(
+                {"service": "ledger-service", "field": "maxConnections"}
+            ),
         ),
     ]
     checks.extend(_provider_checks())

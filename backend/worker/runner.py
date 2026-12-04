@@ -687,10 +687,21 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
         "log_lines": fixture.get("log_lines") if fixture else None,
         "config_revisions": fixture.get("config_revisions") if fixture else None,
     }
-    if not _text(decision.get("ai_summary")):
-        from adapters import summarize_incident
+    engine_narrative = _text(decision.get("ai_summary")) or None
+    # The agent's operator-facing briefing is what the §7 API <-> UI contract
+    # exposes as ``ai_summary``: the Gemini/Groq narrative when a provider
+    # key is configured, the deterministic offline "Sardar Summary"
+    # otherwise.  The core engine's own narrative is never lost - it is kept
+    # verbatim in ``details["narrative"]`` below, and the summariser's own
+    # guardrails (verified status prefix, closure-claim stripping) still win
+    # over anything the model says.
+    try:
+        from backend.adapters import summarize_incident
 
         decision["ai_summary"] = summarize_incident(decision, raw_telemetry)
+    except Exception:  # noqa: BLE001 - the briefing must never break a run
+        if engine_narrative is None:
+            decision["ai_summary"] = ""
 
     details = dict(decision.get("details") or {})
     if used_core and stats is not None:
@@ -702,7 +713,7 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
             "adapter": adapter,
             "rollback_recent": rollback_recent,
             "storage_error": storage_error,
-            "narrative": decision["ai_summary"],
+            "narrative": engine_narrative or decision["ai_summary"],
             "history": _history_events(decision, safe_id, now, rollback_recent),
             "trajectory": _trajectory(
                 fixture_path.name if fixture_path else "unavailable", adapter

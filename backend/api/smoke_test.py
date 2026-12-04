@@ -4,9 +4,10 @@ Usage
 -----
     python backend/api/smoke_test.py
 
-The test points ``CHABAGAN_DB_PATH`` at a temporary SQLite file and clears
-``LLM_API_KEY`` (deterministic offline summariser, no network), then drives the
-real application with FastAPI's ``TestClient``:
+The test points ``CHABAGAN_DB_PATH`` at a temporary SQLite file and clears the
+``GEMINI_API_KEY``, ``GROQ_API_KEY`` and ``LLM_API_KEY`` provider keys
+(deterministic offline summariser, no network), then drives the real
+application with FastAPI's ``TestClient``:
 
 * ``GET /api/health``
 * ``GET /api/scenarios`` (sorted, deduplicated, A-R only)
@@ -746,15 +747,23 @@ def _run_checks() -> int:
 
 def main() -> int:
     """Run the smoke test with an isolated database and the offline summariser."""
-    saved_key = os.environ.pop("LLM_API_KEY", None)
+    llm_keys = ("GEMINI_API_KEY", "GROQ_API_KEY", "LLM_API_KEY")
+    saved_keys = {key: os.environ.get(key) for key in llm_keys}
     saved_db = os.environ.get("CHABAGAN_DB_PATH")
+    # Empty values beat both the process environment and .env auto-loading, so
+    # the smoke test never makes a real LLM request.
+    for key in llm_keys:
+        os.environ[key] = ""
     try:
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["CHABAGAN_DB_PATH"] = str(Path(tmp) / "api_smoke.db")
             return _run_checks()
     finally:
-        if saved_key is not None:
-            os.environ["LLM_API_KEY"] = saved_key
+        for key, value in saved_keys.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         if saved_db is None:
             os.environ.pop("CHABAGAN_DB_PATH", None)
         else:

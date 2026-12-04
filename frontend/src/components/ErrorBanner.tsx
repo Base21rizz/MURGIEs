@@ -1,4 +1,4 @@
-import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 
 interface ErrorBannerProps {
   message: string;
@@ -11,7 +11,6 @@ export function ErrorBanner({ message, onRetry, onDismiss, retryLabel = 'Try aga
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-red-400/25 bg-red-400/[0.07] px-4 py-3.5 text-red-100 shadow-panel sm:flex-row sm:items-center" role="alert">
       <div className="flex min-w-0 flex-1 items-start gap-3">
-        <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-red-300" />
         <div>
           <p className="text-xs font-semibold">The operation could not be completed</p>
           <p className="mt-1 break-words text-xs leading-5 text-red-200/70">{message}</p>

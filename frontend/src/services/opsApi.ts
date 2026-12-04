@@ -5,6 +5,8 @@ export type IncidentStatus =
   | 'ESCALATE_TO_HUMAN'
   | 'NEEDS_REVIEW';
 
+export type AutonomyLevel = 'L0' | 'L1' | 'L2' | 'L3';
+
 export interface RootCause {
   service: string;
   field: string;
@@ -433,10 +435,46 @@ export async function getHistory(): Promise<HistoryEntry[]> {
   }
 }
 
+/**
+ * Pushes the selected autonomy level (L0–L3) to the FastAPI backend. When the
+ * backend is unreachable (Demo Mode / Offline), falls back cleanly to local
+ * state and reports 'demo' so the caller knows nothing was persisted.
+ */
+export async function setAutonomyLevel(level: AutonomyLevel): Promise<'live' | 'demo'> {
+  try {
+    await request('/api/autonomy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ level }),
+    });
+    demoMode = false;
+    return 'live';
+  } catch (error) {
+    if (error instanceof OpsApiHttpError && error.status < 500) throw error;
+    demoMode = true;
+    return 'demo';
+  }
+}
+
+/** Engages the platform-wide Kill Switch (snap to L0, halt execution). Same live/demo fallback contract. */
+export async function triggerKillSwitch(): Promise<'live' | 'demo'> {
+  try {
+    await request('/api/kill-switch', { method: 'POST' });
+    demoMode = false;
+    return 'live';
+  } catch (error) {
+    if (error instanceof OpsApiHttpError && error.status < 500) throw error;
+    demoMode = true;
+    return 'demo';
+  }
+}
+
 export const opsApi = {
   listScenarios,
   runScenario,
   getHistory,
+  setAutonomyLevel,
+  triggerKillSwitch,
   isDemoMode(): boolean {
     return demoMode;
   },

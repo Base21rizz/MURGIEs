@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 
 export interface CarouselSlide {
   id: string;
@@ -18,6 +17,9 @@ interface CardCarouselProps {
 /** How many cards peek on each side of the active hero card. */
 const VISIBLE_NEIGHBORS = 2;
 
+/** Constant card height for EVERY carousel on the page (24rem). */
+const TRACK_HEIGHT_PX = 384;
+
 /** Shortest signed distance around the ring of slides. */
 function circularOffset(index: number, active: number, count: number): number {
   const raw = index - active;
@@ -33,13 +35,13 @@ function circularOffset(index: number, active: number, count: number): number {
  */
 function coverflowStyle(offset: number): CSSProperties {
   const abs = Math.abs(offset);
-  const scale = 1 - Math.min(abs, 3) * 0.14;
-  const shift = offset * 62;
-  const opacity = abs === 0 ? 1 : abs === 1 ? 0.55 : abs === 2 ? 0.28 : 0;
+  const scale = 1 - Math.min(abs, 3) * 0.12;
+  const shift = offset * 64;
+  const opacity = abs === 0 ? 1 : abs === 1 ? 0.45 : abs === 2 ? 0.2 : 0;
   return {
     transform: `translateX(calc(-50% + ${shift}%)) scale(${scale})`,
     opacity,
-    filter: abs === 0 ? 'none' : `blur(${Math.min(abs * 1.2, 2.5)}px)`,
+    filter: abs === 0 ? 'none' : `blur(${Math.min(abs * 1.5, 3)}px)`,
     zIndex: 30 - abs,
     pointerEvents: abs > VISIBLE_NEIGHBORS ? 'none' : 'auto',
     transition:
@@ -50,18 +52,12 @@ function coverflowStyle(offset: number): CSSProperties {
 /**
  * A flash-card carousel: one big hero card in front, the remaining cards visible
  * small on the sides, sliding into focus one by one (auto-advance or click).
+ * Every card is the SAME constant size and shows NO scrollbars.
  */
 export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCarouselProps) {
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const count = slides.length;
-
-  const step = useCallback(
-    (delta: number) => {
-      setIndex((current) => (current + delta + count) % count);
-    },
-    [count],
-  );
 
   useEffect(() => {
     if (!autoAdvanceMs || paused || count <= 1) return;
@@ -92,34 +88,29 @@ export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCaro
           <span className="hidden h-3.5 w-px bg-white/10 sm:inline-block" aria-hidden="true" />
           <p className="truncate text-xs font-semibold text-slate-200">{active.label}</p>
         </div>
-        <div className="flex items-center gap-1.5">
-          <div className="flex items-center gap-1" role="tablist" aria-label={`${eyebrow} slides`}>
-            {slides.map((slide, slideIndex) => (
-              <button
-                key={slide.id}
-                type="button"
-                role="tab"
-                aria-selected={slideIndex === safeIndex}
-                aria-label={`Show ${slide.label}`}
-                onClick={() => setIndex(slideIndex)}
-                className={`h-1.5 rounded-full transition-all ${
-                  slideIndex === safeIndex ? 'w-5 bg-cyan-300' : 'w-1.5 bg-white/20 hover:bg-white/40'
-                }`}
-              />
-            ))}
-          </div>
-          <span className="mx-0.5 h-4 w-px bg-white/10" aria-hidden="true" />
-          <button type="button" onClick={() => step(-1)} disabled={count <= 1} aria-label="Previous slide" className="icon-button h-7 w-7">
-            <ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
-          <button type="button" onClick={() => step(1)} disabled={count <= 1} aria-label="Next slide" className="icon-button h-7 w-7">
-            <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
+        <div className="flex items-center gap-1" role="tablist" aria-label={`${eyebrow} slides`}>
+          {slides.map((slide, slideIndex) => (
+            <button
+              key={slide.id}
+              type="button"
+              role="tab"
+              aria-selected={slideIndex === safeIndex}
+              aria-label={`Show ${slide.label}`}
+              onClick={() => setIndex(slideIndex)}
+              className={`h-1.5 rounded-full transition-all ${
+                slideIndex === safeIndex ? 'w-5 bg-cyan-300' : 'w-1.5 bg-white/20 hover:bg-white/40'
+              }`}
+            />
+          ))}
         </div>
       </div>
 
-      {/* Flash-card track: the active card is large up front; neighbours peek small and slide forward one by one. */}
-      <div className="relative h-[18rem]">
+      {/* Flash-card track: CONSTANT height across all carousels; content is clipped
+          to the card (never scrolls). The hero gets a cyan halo + ring. */}
+      <div
+        className="relative overflow-x-clip"
+        style={{ height: `${TRACK_HEIGHT_PX}px` }}
+      >
         {slides.map((slide, slideIndex) => {
           const offset = circularOffset(slideIndex, safeIndex, count);
           const isActive = offset === 0;
@@ -127,11 +118,19 @@ export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCaro
             <div
               key={slide.id}
               style={coverflowStyle(offset)}
-              className={`absolute left-1/2 top-0 h-full w-[min(100%,44rem)] ${isActive ? 'cursor-default' : 'cursor-pointer'}`}
+              className={`absolute left-1/2 top-0 h-full w-[min(100%,50rem)] overflow-hidden ${isActive ? 'cursor-default' : 'cursor-pointer'}`}
               onClick={isActive ? undefined : () => setIndex(slideIndex)}
               title={isActive ? active.label : `Bring "${slide.label}" to the front`}
             >
-              <div className="h-full overflow-y-auto scrollbar-subtle [&>*]:min-h-full">{slide.content}</div>
+              <div className="flex h-full flex-col [&>*]:flex-1">
+                {slide.content}
+              </div>
+              {isActive && (
+                <div
+                  className="pointer-events-none absolute -inset-1 rounded-2xl ring-1 ring-cyan-300/40 shadow-[0_18px_70px_-16px_rgba(34,211,238,0.55),0_0_130px_-30px_rgba(34,211,238,0.4)]"
+                  aria-hidden="true"
+                />
+              )}
             </div>
           );
         })}

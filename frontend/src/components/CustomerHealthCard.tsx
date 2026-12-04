@@ -1,4 +1,3 @@
-import { Activity, CheckCircle2, Filter, TriangleAlert } from 'lucide-react';
 import type { IncidentResult } from '../services/opsApi';
 import { formatSli, normalizeSli } from './format';
 
@@ -17,14 +16,9 @@ export function CustomerHealthCard({ result }: CustomerHealthCardProps) {
 
   return (
     <section className="panel p-4" aria-labelledby="customer-health-title">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="eyebrow">Customer experience</p>
-          <h2 id="customer-health-title" className="mt-1.5 text-base font-semibold text-white">Real-customer SLI</h2>
-        </div>
-        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${value === null ? 'bg-slate-400/10 text-slate-300' : breached ? 'bg-red-400/10 text-red-300' : 'bg-emerald-400/10 text-emerald-300'}`}>
-          <Activity aria-hidden="true" className="h-[1.125rem] w-[1.125rem]" />
-        </div>
+      <div>
+        <p className="eyebrow">Customer experience</p>
+        <h2 id="customer-health-title" className="mt-1.5 text-base font-semibold text-white">Real-customer SLI</h2>
       </div>
 
       {value === null ? (
@@ -70,8 +64,7 @@ export function CustomerHealthCard({ result }: CustomerHealthCardProps) {
         </>
       )}
 
-      <div className={`mt-5 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 ${value === null ? 'border-slate-700 bg-slate-400/[0.04] text-slate-300' : breached ? 'border-red-400/20 bg-red-400/[0.06] text-red-200' : 'border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-200'}`} role="status">
-        {value === null || breached ? <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /> : <CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />}
+      <div className={`mt-5 rounded-xl border px-3.5 py-3 ${value === null ? 'border-slate-700 bg-slate-400/[0.04] text-slate-300' : breached ? 'border-red-400/20 bg-red-400/[0.06] text-red-200' : 'border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-200'}`} role="status">
         <div>
           <p className="text-xs font-semibold">{value === null ? 'SLI unavailable' : breached ? 'SLO breached' : 'Within SLO'}</p>
           <p className="mt-0.5 text-[0.7rem] leading-5 opacity-80">
@@ -85,8 +78,7 @@ export function CustomerHealthCard({ result }: CustomerHealthCardProps) {
       </div>
 
       {(result.canary_filtered || result.canary_note) && (
-        <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-sky-400/15 bg-sky-400/[0.05] px-3.5 py-3 text-sky-200/80">
-          <Filter aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <div className="mt-3 rounded-xl border border-sky-400/15 bg-sky-400/[0.05] px-3.5 py-3 text-sky-200/80">
           <p className="text-[0.7rem] leading-5">
             <span className="font-semibold text-sky-200">Canary noise filtered. </span>
             {result.canary_note || 'Synthetic canary traffic is excluded from the real-customer measurement.'}

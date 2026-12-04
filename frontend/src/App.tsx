@@ -1,22 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   ChevronDown,
-  CircleGauge,
-  FileCheck2,
-  Filter,
-  GitBranch,
   LoaderCircle,
   Play,
-  RotateCcw,
   Search,
-  ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { opsApi } from './services/opsApi';
-import type { HistoryEntry, IncidentResult, ScenarioSummary } from './services/opsApi';
+import type { AutonomyLevel, HistoryEntry, IncidentResult, ScenarioSummary } from './services/opsApi';
 import { AnalysisSkeleton } from './components/AnalysisSkeleton';
+import { AutonomyControl } from './components/AutonomyControl';
 import { CardCarousel } from './components/CardCarousel';
 import { ChromeRibbonsCanvas } from './components/ChromeRibbonsCanvas';
 import type { RibbonVisualState } from './components/ChromeRibbonsCanvas';
@@ -161,19 +154,19 @@ function ExclusionRow({ label, metric }: { label: string; metric: ExclusionMetri
     ? metric.count / metric.rawTotal * 100
     : null;
   return (
-    <div className="border-t border-white/[0.07] py-3 first:border-t-0 first:pt-0 last:pb-0">
+    <div className="border-t border-white/[0.07] py-2.5 first:border-t-0 first:pt-0">
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs font-medium text-slate-200">{label}</p>
         <p className="font-mono text-[0.68rem] text-slate-400">
           {metricValue(metric.count, (value) => value.toLocaleString())} filtered
         </p>
       </div>
-      <div className="mt-2 grid grid-cols-3 gap-2 text-[0.64rem]">
+      <div className="mt-1.5 grid grid-cols-3 gap-2 text-[0.64rem]">
         <div><span className="block text-slate-600">% / raw total</span><span className="mt-0.5 block font-mono text-slate-300">{metricValue(population, (value) => percent(value))}</span><span className="mt-0.5 block font-mono text-[0.58rem] text-slate-600">{metric.rawTotal === null ? 'Not provided' : `of ${metric.rawTotal.toLocaleString()}`}</span></div>
         <div><span className="block text-slate-600">Without excl.</span><span className="mt-0.5 block font-mono text-slate-300">{metricValue(metric.rawSli, (value) => percent(value, 3))}</span></div>
         <div><span className="block text-slate-600">With excl.</span><span className="mt-0.5 block font-mono text-slate-300">{metricValue(metric.filteredSli, (value) => percent(value, 4))}</span></div>
       </div>
-      {metric.note && <p className="mt-2 text-[0.62rem] leading-4 text-amber-200/65">{metric.note}</p>}
+      {metric.note && <p className="mt-1.5 text-[0.62rem] leading-4 text-amber-200/65">{metric.note}</p>}
     </div>
   );
 }
@@ -190,10 +183,7 @@ function SloTelemetryCard({ result }: { result: IncidentResult }) {
   return (
     <section className="panel p-4" aria-labelledby="telemetry-title">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <CircleGauge aria-hidden="true" className="h-4 w-4 text-cyan-300" />
-            <h2 id="telemetry-title" className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-200">SLO telemetry</h2>
-          </div>
+          <h2 id="telemetry-title" className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-200">SLO telemetry</h2>
           <span className="font-mono text-[0.62rem] text-slate-500">OBSERVED WINDOW</span>
         </div>
         {illustrative && <p className="mt-2 text-[0.62rem] leading-4 text-amber-200/70">Part II illustrative SLI/burn — not organizer ground truth.</p>}
@@ -216,21 +206,20 @@ function ExclusionsCard({ result }: { result: IncidentResult }) {
 
   return (
       <section className="panel p-4" aria-labelledby="exclusions-title">
-        <div className="mb-3 flex items-center gap-2">
-          <Filter aria-hidden="true" className="h-4 w-4 text-violet-300" />
+        <div className="mb-2">
           <h2 id="exclusions-title" className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-200">Exclusions breakdown</h2>
         </div>
         <ExclusionRow label="Canary" metric={exclusions.canary} />
         <ExclusionRow label="Mesh Rate-Limit 429" metric={exclusions.mesh} />
         <ExclusionRow label="Retries" metric={exclusions.retries} />
-        <p className="mt-3 border-t border-white/[0.07] pt-3 text-[0.6rem] leading-4 text-slate-600">— Not provided by this result. No missing telemetry is inferred.</p>
+        <p className="mt-2 border-t border-white/[0.07] pt-2 text-[0.6rem] leading-4 text-slate-600">— Not provided by this result. No missing telemetry is inferred.</p>
       </section>
   );
 }
 
 function SlidePlaceholder({ title, hint }: { title: string; hint: string }) {
   return (
-    <section className="panel p-4">
+    <section className="panel flex flex-col justify-center p-4">
       <p className="eyebrow">{title}</p>
       <p className="mt-2 text-xs leading-5 text-slate-500">{hint}</p>
     </section>
@@ -248,10 +237,10 @@ function GuardrailBadges({ result }: { result: IncidentResult }) {
     || evidence?.repeat_revert_blocked === true;
   return (
     <div className="flex flex-wrap gap-1.5" aria-label="Applicable guardrails">
-      {(status === 'HOLD_FOR_HUMAN_APPROVAL' || status === 'AWAITING_APPROVAL') && <span className="guardrail-badge"><ShieldCheck aria-hidden="true" />Human approval</span>}
-      {gitOps && <span className="guardrail-badge"><GitBranch aria-hidden="true" />GitOps guarded</span>}
-      {loopGuard && <span className="guardrail-badge"><RotateCcw aria-hidden="true" />Loop stopped</span>}
-      {evidence && <span className="guardrail-badge"><FileCheck2 aria-hidden="true" />{evidence.output_rejected ? 'Evidence output rejected' : 'Evidence checked'}</span>}
+      {(status === 'HOLD_FOR_HUMAN_APPROVAL' || status === 'AWAITING_APPROVAL') && <span className="guardrail-badge">Human approval</span>}
+      {gitOps && <span className="guardrail-badge">GitOps guarded</span>}
+      {loopGuard && <span className="guardrail-badge">Loop stopped</span>}
+      {evidence && <span className="guardrail-badge">{evidence.output_rejected ? 'Evidence output rejected' : 'Evidence checked'}</span>}
     </div>
   );
 }
@@ -269,6 +258,26 @@ export default function App() {
   const [scenarioQuery, setScenarioQuery] = useState('');
   const [scenarioSearchOpen, setScenarioSearchOpen] = useState(false);
   const [resolvedSettled, setResolvedSettled] = useState(false);
+  // Autonomy & guardrail state: L0–L3 slider + Kill Switch (live + Demo Mode).
+  const [autonomy, setAutonomy] = useState<AutonomyLevel>('L2');
+  const [killSwitch, setKillSwitch] = useState(false);
+
+  const changeAutonomy = useCallback((level: AutonomyLevel) => {
+    if (killSwitch) return; // slider locked while the Kill Switch is engaged
+    setAutonomy(level);
+    void opsApi.setAutonomyLevel(level).catch(() => undefined);
+  }, [killSwitch]);
+
+  const engageKillSwitch = useCallback(() => {
+    setKillSwitch(true);
+    setAutonomy('L0');
+    void opsApi.triggerKillSwitch().catch(() => undefined);
+  }, []);
+
+  const rearm = useCallback(() => {
+    setKillSwitch(false);
+    setAutonomy('L0'); // stays at L0 after re-arm; the operator chooses the next level
+  }, []);
 
   const loadScenarios = useCallback(async () => {
     setScenarioLoading(true);
@@ -398,6 +407,13 @@ export default function App() {
                   </div>
                 )}
               </div>
+              <AutonomyControl
+                level={autonomy}
+                onChange={changeAutonomy}
+                killSwitch={killSwitch}
+                onEngageKillSwitch={engageKillSwitch}
+                onRearm={rearm}
+              />
               <div className="ml-auto flex items-center gap-2.5">
                 <span className="hidden h-5 w-px bg-white/10 sm:inline-block" aria-hidden="true" />
                 <label className="relative">
@@ -408,7 +424,7 @@ export default function App() {
                   </select>
                   <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
                 </label>
-                <button type="button" onClick={() => void runAnalysis()} disabled={!selectedId || scenarioLoading || running} className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-cyan-300 px-4 text-xs font-bold text-[#061014] shadow-lg shadow-cyan-950/30 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400">
+                <button type="button" onClick={() => void runAnalysis()} disabled={!selectedId || scenarioLoading || running || killSwitch} title={killSwitch ? 'Kill Switch engaged — re-arm to run incidents' : undefined} className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-cyan-300 px-4 text-xs font-bold text-[#061014] shadow-lg shadow-cyan-950/30 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400">
                   {running ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : <Play aria-hidden="true" className="h-3.5 w-3.5 fill-current" />}
                   {running ? 'Analyzing…' : 'Run Incident'}
                 </button>
@@ -418,7 +434,7 @@ export default function App() {
 
           <main id="analysis-workspace" className="mx-auto flex w-full max-w-[1920px] flex-1 scroll-mt-24 flex-col gap-4 px-3 pb-10 pt-4 sm:px-5" aria-live="polite">
             <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-              <div className="flex min-w-0 items-center gap-2 text-xs"><Activity aria-hidden="true" className="h-3.5 w-3.5 text-cyan-300" /><span className="text-slate-500">Active scenario</span><span className="truncate font-medium text-slate-200">{currentScenario?.title ?? (selectedId ? `Scenario ${selectedId}` : 'Awaiting scenario library')}</span></div>
+              <div className="flex min-w-0 items-center gap-2 text-xs"><span className="text-slate-500">Active scenario</span><span className="truncate font-medium text-slate-200">{currentScenario?.title ?? (selectedId ? `Scenario ${selectedId}` : 'Awaiting scenario library')}</span></div>
               <span className="text-[0.62rem] text-slate-600">Read-only analysis · human decision control</span>
             </div>
 
@@ -437,8 +453,7 @@ export default function App() {
             {/* Middle part — signal topology, confined to its dedicated box */}
             <section className="ribbon-stage relative flex min-h-[45vh] flex-1 flex-col items-center justify-center gap-3 overflow-hidden rounded-xl border border-white/[0.06] bg-black/[0.06]" aria-label="Live incident ribbon visualization">
               <ChromeRibbonsCanvas state={visualState} />
-              <div className="pointer-events-none absolute left-4 top-4 z-10 flex items-center gap-2 text-[0.6rem] font-medium uppercase tracking-[0.18em] text-slate-500"><span className={`h-1.5 w-1.5 rounded-full ${visualState === 'hazard' ? 'bg-red-400' : visualState === 'incident' ? 'bg-amber-300' : 'bg-cyan-300'}`} />Signal topology</div>
-              {visualState === 'hazard' && (
+              {(visualState === 'hazard' || killSwitch) && (
                 <div className="relative z-10 flex w-full max-w-md flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/50 bg-red-600/20 px-3.5 py-2.5 shadow-2xl backdrop-blur-md" role="alert">
                   <span className="flex items-center gap-2 text-xs font-semibold tracking-wide text-red-100">
                     <span className="h-2.5 w-2.5 animate-ping rounded-full bg-red-500" />
@@ -448,7 +463,7 @@ export default function App() {
                 </div>
               )}
               {!running && !result && <div className="relative z-10 w-full max-w-md p-4"><EmptyState scenarioTitle={currentScenario?.title} /></div>}
-              {running && <div className="relative z-10 flex items-center gap-2 rounded-lg border border-amber-300/20 bg-[#0a0c10]/70 px-3 py-2 text-xs text-amber-100 backdrop-blur-md" role="status"><Sparkles aria-hidden="true" className="h-4 w-4" />Correlating live signals…</div>}
+              {running && <div className="relative z-10 flex items-center gap-2 rounded-lg border border-amber-300/20 bg-[#0a0c10]/70 px-3 py-2 text-xs text-amber-100 backdrop-blur-md" role="status"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />Correlating live signals…</div>}
               <span className="pointer-events-none absolute bottom-4 right-4 z-10 font-mono text-[0.58rem] text-slate-600">{liveResult ? 'LIVE RESULT' : 'IDLE CANVAS'}</span>
             </section>
 
@@ -458,7 +473,7 @@ export default function App() {
               slides={[
                 { id: 'root-cause', label: 'Root cause attribution', content: result && !running ? <RootCauseCard result={result} /> : <SlidePlaceholder title="Root cause attribution" hint="Run an incident to attribute the leading change candidate with mechanism-based ranking." /> },
                 { id: 'agent-summary', label: 'Agent summary', content: result && !running ? <SardarSummaryCard result={result} /> : <SlidePlaceholder title="Agent summary" hint="Run an incident to generate the bounded agent's verified narrative." /> },
-                { id: 'safety-gate', label: 'Safety gate & guardrails', content: result && !running ? <div className="space-y-3"><SafetyGateCard result={result} /><GuardrailBadges result={result} /></div> : <SlidePlaceholder title="Safety gate" hint="Run an incident to see the decision boundary verdict and applicable guardrails." /> },
+                { id: 'safety-gate', label: 'Safety gate & guardrails', content: result && !running ? <div className="flex h-full flex-col gap-3"><div className="flex-1 [&>*]:h-full"><SafetyGateCard result={result} autonomyLevel={autonomy} killSwitch={killSwitch} /></div><GuardrailBadges result={result} /></div> : <SlidePlaceholder title="Safety gate" hint="Run an incident to see the decision boundary verdict and applicable guardrails." /> },
                 { id: 'history', label: 'Incident history', content: <HistoryPanel entries={history} loading={historyLoading} error={historyError} onSelect={inspectHistory} onRefresh={() => void refreshHistory()} /> },
               ]}
             />

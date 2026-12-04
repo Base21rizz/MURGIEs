@@ -602,11 +602,17 @@ export function ChromeRibbonsCanvas({ state, onStats }: ChromeRibbonsCanvasProps
         camera.updateProjectionMatrix();
         // Fixed vertical framing; the horizontal span adapts to the box width so the
         // pipes always stick to the left/right edges with their ends out of frame.
+        // Strand endpoints sit up to ~2.1 world-units off the z=0 plane (undulation
+        // z ±0.42 + braid radius ±1.32 + tube radius ±0.34). A far-side endpoint
+        // projects SMALLER under perspective, so the span is scaled up by the
+        // worst-case depth ratio — caps stay out of frame at every strand phase.
         const tanHalfFov = Math.tan(((36 / 2) * Math.PI) / 180);
         const fitZ = 3.5 / tanHalfFov;
         camera.position.z = fitZ;
         const halfVisibleX = tanHalfFov * fitZ * camera.aspect;
-        activeSpanX = 2 * (halfVisibleX + 0.8);
+        const maxDepth = 2.1;
+        const depthScale = fitZ / (fitZ - maxDepth);
+        activeSpanX = 2 * ((halfVisibleX + 0.8) * depthScale);
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
         renderer.setSize(width, height, false);
       } else {
@@ -622,8 +628,9 @@ export function ChromeRibbonsCanvas({ state, onStats }: ChromeRibbonsCanvasProps
       ctx2d.fillStyle = '#000000';
       ctx2d.fillRect(0, 0, w, h);
 
-      // Scale so the tube ends (at ±activeSpanX/2) sit just outside the visible edges.
-      const scaleX = w / (activeSpanX + 1.6);
+      // Scale so the tube ends (at ±activeSpanX/2) sit just OUTSIDE the visible edges
+      // (the 4% overshoot covers the round line caps and any sampled point wiggle).
+      const scaleX = (w / activeSpanX) * 1.04;
       const scaleY = h / 8.5;
       const minDim = Math.min(w, h);
 

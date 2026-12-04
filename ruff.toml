@@ -1,0 +1,16 @@
+# CHA-BAGAN OPS AI - Ruff configuration (AGENTS.md §14D reproducibility).
+#
+# The only interpreter on this machine is CPython 3.10.11 (no Python 3.11+
+# exists locally), so the code base targets Python 3.10 while remaining
+# valid on 3.11+ (backwards-compatible style only). Ruff >= 0.17 defaults
+# to a 3.11 target, which would push 3.11-only syntax (UP017 ``datetime.UTC``
+# alias, PYI034 ``typing.Self``) that crashes on 3.10 - pin the target so
+# ``ruff check`` stays green on the interpreter we actually run.
+target-version = "py310"
+
+[lint]
+# PYI034 wants ``typing.Self`` as the ``__enter__`` return type, but
+# ``typing.Self`` does not exist on Python 3.10, so the rule cannot be
+# satisfied while keeping the code 3.10-compatible. Quoted class-name
+# annotations (``-> "SqliteStore"``) are used instead.
+ignore = ["PYI034"]

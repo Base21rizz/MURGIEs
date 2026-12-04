@@ -18,12 +18,18 @@ export function RootCauseCard({ result }: RootCauseCardProps) {
       {!cause ? (
         <div className="mt-4 rounded-xl border border-purple-400/20 bg-purple-400/[0.055] p-4" role="status">
           <h3 className="text-sm font-semibold text-purple-100">
-            {result.status === 'HEALTHY' ? 'No Configuration Cause Asserted' : 'Needs Human Review — Insufficient Evidence'}
+            {result.status === 'HEALTHY'
+              ? 'No Configuration Cause Asserted'
+              : result.status === 'NO_DATA'
+                ? 'No Fixture Data Available'
+                : 'Needs Human Review — Insufficient Evidence'}
           </h3>
           <p className="mt-2 text-xs leading-5 text-purple-200/65">
             {result.status === 'HEALTHY'
               ? 'No configuration rollback is supported. Review the operational evidence without inventing a config change.'
-              : 'No root cause is supported strongly enough by the available evidence. Avoid making a change until an operator investigates.'}
+              : result.status === 'NO_DATA'
+                ? 'The scenario fixture could not be loaded, so no attribution was attempted. Nothing below is a measured result for this run.'
+                : 'No root cause is supported strongly enough by the available evidence. Avoid making a change until an operator investigates.'}
           </p>
         </div>
       ) : (

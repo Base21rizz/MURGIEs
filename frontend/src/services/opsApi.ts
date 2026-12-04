@@ -3,7 +3,8 @@ export type IncidentStatus =
   | 'RESOLVED'
   | 'HOLD_FOR_HUMAN_APPROVAL'
   | 'ESCALATE_TO_HUMAN'
-  | 'NEEDS_REVIEW';
+  | 'NEEDS_REVIEW'
+  | 'NO_DATA';
 
 export type AutonomyLevel = 'L0' | 'L1' | 'L2' | 'L3';
 
@@ -15,7 +16,17 @@ export interface RootCause {
   commit: string;
   timestamp: string;
   summary?: string;
-  evidence?: string[];
+  evidence?: unknown[];
+  // Core-engine attribution fields, kept flowing for the audit/raw-telemetry
+  // view (RootCauseCard renders the display fields above; these are carried so
+  // no backend evidence is dropped on the floor).
+  cause_type?: string;
+  mechanism?: string;
+  object_kind?: string;
+  object_name?: string;
+  author?: string;
+  is_emergency?: boolean;
+  ruled_out?: unknown[];
 }
 
 export interface IncidentResult {
@@ -30,6 +41,18 @@ export interface IncidentResult {
   canary_note?: string;
   slo_target?: number;
   evidence?: Record<string, unknown>;
+  run_id?: number | null;
+  // AGENTS §7 promoted contract fields, passed through for the raw telemetry
+  // audit panel without inventing anything.
+  details?: Record<string, unknown>;
+  sli?: Record<string, unknown>;
+  exclusions?: unknown[];
+  attribution?: Record<string, unknown>;
+  safety_refusals?: unknown[];
+  history?: unknown[];
+  trajectory?: unknown[];
+  autonomy_level?: string;
+  narrative?: string;
 }
 
 export interface ScenarioSummary {
@@ -55,15 +78,15 @@ export class OpsApiHttpError extends Error {
   }
 }
 
+export class OpsApiNetworkError extends Error {
+  constructor(message = 'Operations API is unreachable') {
+    super(message);
+    this.name = 'OpsApiNetworkError';
+  }
+}
+
 const DEFAULT_API_BASE_URL = 'http://localhost:8000';
 const REQUEST_TIMEOUT_MS = 12_000;
-const statuses = new Set<IncidentStatus>([
-  'HEALTHY',
-  'RESOLVED',
-  'HOLD_FOR_HUMAN_APPROVAL',
-  'ESCALATE_TO_HUMAN',
-  'NEEDS_REVIEW',
-]);
 
 const env = (import.meta as ImportMeta & {
   env?: Record<string, string | undefined>;
@@ -319,41 +342,200 @@ let demoHistory: HistoryEntry[] = [
   makeHistoryEntry('H', '2026-12-04T08:31:00Z'),
 ];
 
+// --------------------------------------------------------------------------- guards
+// The backend contract (api/main.py + worker/runner.py) differs from the mock
+// shapes above, so every successful response is normalized into the UI types
+// instead of being rejected. Only genuine transport failures (offline API,
+// timeout, HTTP 5xx) fall back to the bundled demo data.
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isScenarioSummary(value: unknown): value is ScenarioSummary {
-  if (!isRecord(value)) return false;
-  return typeof value.id === 'string'
-    && typeof value.title === 'string'
-    && (value.part === 'I' || value.part === 'II')
-    && typeof value.description === 'string';
+function asText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return String(value);
+  }
 }
 
-function isRootCause(value: unknown): value is RootCause {
-  if (!isRecord(value)) return false;
-  return ['service', 'field', 'before', 'after', 'commit', 'timestamp']
-    .every((key) => typeof value[key] === 'string');
+const STATUS_ALIASES: Record<string, IncidentStatus> = {
+  // Core-engine vocabulary (the real contract).
+  HEALTHY: 'HEALTHY',
+  NEEDS_REVIEW: 'NEEDS_REVIEW',
+  HOLD_FOR_HUMAN_APPROVAL: 'HOLD_FOR_HUMAN_APPROVAL',
+  ESCALATE_TO_HUMAN: 'ESCALATE_TO_HUMAN',
+  RESOLVED: 'RESOLVED',
+  // Legacy fallback: the fixture is genuinely absent (never demo mode).
+  NO_DATA: 'NO_DATA',
+  // Legacy runner fallback statuses, mapped to the nearest core state so a
+  // successful response is never rejected and the status badge never crashes.
+  HELD: 'HOLD_FOR_HUMAN_APPROVAL',
+  OBSERVING: 'NEEDS_REVIEW',
+  BREACHING: 'NEEDS_REVIEW',
+};
+
+function normalizeStatus(value: unknown): IncidentStatus {
+  if (typeof value === 'string' && value in STATUS_ALIASES) {
+    return STATUS_ALIASES[value];
+  }
+  // An unrecognized status still renders: it becomes an explicit review state
+  // rather than crashing the badge or masking the live API as demo mode.
+  return 'NEEDS_REVIEW';
 }
 
-function isIncidentResult(value: unknown): value is IncidentResult {
-  if (!isRecord(value)) return false;
-  return typeof value.scenario_id === 'string'
-    && typeof value.status === 'string'
-    && statuses.has(value.status as IncidentStatus)
-    && (value.real_customer_sli === null || typeof value.real_customer_sli === 'number')
-    && typeof value.slo_breached === 'boolean'
-    && (value.root_cause === null || isRootCause(value.root_cause))
-    && typeof value.safety_reason === 'string'
-    && typeof value.ai_summary === 'string';
+/**
+ * The core engine returns a cause dict (service/field/previous_value/...),
+ * the runner fallback returns a descriptive string, and either may be null.
+ * All three are normalized into the UI's display fields; nothing is invented.
+ */
+function normalizeRootCause(value: unknown): RootCause | null {
+  if (value === null || value === undefined || value === '') return null;
+
+  if (typeof value === 'string') {
+    return {
+      service: '',
+      field: '',
+      before: '',
+      after: '',
+      commit: '',
+      timestamp: 'unavailable',
+      summary: value,
+    };
+  }
+
+  if (!isRecord(value)) return null;
+
+  return {
+    service: asText(value.service ?? value.object_name ?? value.object),
+    field: asText(value.field),
+    before: asText(value.previous_value),
+    after: asText(value.current_value),
+    commit: asText(value.commit_sha),
+    timestamp: asText(value.committed_at) || 'unavailable',
+    summary: typeof value.summary === 'string' ? value.summary : undefined,
+    evidence: Array.isArray(value.evidence) ? value.evidence : undefined,
+    cause_type: typeof value.cause_type === 'string' ? value.cause_type : undefined,
+    mechanism: typeof value.mechanism === 'string' ? value.mechanism : undefined,
+    object_kind: typeof value.object_kind === 'string' ? value.object_kind : undefined,
+    object_name: typeof value.object_name === 'string' ? value.object_name : undefined,
+    author: typeof value.author === 'string' ? value.author : undefined,
+    is_emergency: typeof value.is_emergency === 'boolean' ? value.is_emergency : undefined,
+    ruled_out: Array.isArray(value.ruled_out) ? value.ruled_out : undefined,
+  };
 }
 
-function isHistoryEntry(value: unknown): value is HistoryEntry {
-  if (!isIncidentResult(value)) return false;
-  return 'run_at' in value && typeof value.run_at === 'string';
+function normalizeIncident(value: unknown): IncidentResult {
+  if (!isRecord(value) || typeof value.scenario_id !== 'string' || !value.scenario_id) {
+    throw new TypeError('Scenario run response is missing scenario_id');
+  }
+  if (typeof value.status !== 'string' || !value.status) {
+    throw new TypeError('Scenario run response is missing status');
+  }
+
+  const sli = isRecord(value.sli) ? value.sli : undefined;
+  const exclusions = Array.isArray(value.exclusions) ? value.exclusions : [];
+  const canaryExclusion = exclusions.find(
+    (entry) => isRecord(entry) && entry.rule === 'canary_traffic',
+  );
+  const objective = sli !== undefined && typeof sli.objective === 'number' ? sli.objective : undefined;
+
+  return {
+    scenario_id: value.scenario_id,
+    status: normalizeStatus(value.status),
+    real_customer_sli: typeof value.real_customer_sli === 'number' ? value.real_customer_sli : null,
+    slo_breached: typeof value.slo_breached === 'boolean' ? value.slo_breached : Boolean(value.slo_breached),
+    root_cause: normalizeRootCause(value.root_cause),
+    safety_reason: typeof value.safety_reason === 'string' ? value.safety_reason : '',
+    ai_summary: typeof value.ai_summary === 'string' ? value.ai_summary : '',
+    slo_target: objective,
+    canary_filtered: canaryExclusion !== undefined,
+    canary_note:
+      canaryExclusion !== undefined && isRecord(canaryExclusion) && typeof canaryExclusion.reason === 'string'
+        ? canaryExclusion.reason
+        : undefined,
+    run_id: typeof value.run_id === 'number' ? value.run_id : value.run_id === null ? null : undefined,
+    details: isRecord(value.details) ? value.details : undefined,
+    sli,
+    exclusions: exclusions.length > 0 ? exclusions : undefined,
+    attribution: isRecord(value.attribution) ? value.attribution : undefined,
+    safety_refusals: Array.isArray(value.safety_refusals) ? value.safety_refusals : undefined,
+    history: Array.isArray(value.history) ? value.history : undefined,
+    trajectory: Array.isArray(value.trajectory) ? value.trajectory : undefined,
+    autonomy_level: typeof value.autonomy_level === 'string' ? value.autonomy_level : undefined,
+    narrative: typeof value.narrative === 'string' ? value.narrative : undefined,
+  };
 }
 
+/**
+ * History rows are stored differently from run results: the timestamp lives in
+ * ``created_at_utc`` and ``root_cause`` is a plain descriptive string (or null)
+ * with the service/field split into their own columns.
+ */
+function normalizeHistoryEntry(value: unknown): HistoryEntry {
+  if (!isRecord(value) || typeof value.scenario_id !== 'string' || !value.scenario_id) {
+    throw new TypeError('History row is missing scenario_id');
+  }
+  if (typeof value.status !== 'string' || !value.status) {
+    throw new TypeError('History row is missing status');
+  }
+  if (typeof value.created_at_utc !== 'string' || !value.created_at_utc) {
+    throw new TypeError('History row is missing created_at_utc');
+  }
+
+  const service = asText(value.service);
+  const field = asText(value.field);
+  const rawCause = value.root_cause;
+  const rootCause: RootCause | null =
+    typeof rawCause === 'string' && rawCause
+      ? { service, field, before: '', after: '', commit: '', timestamp: 'unavailable', summary: rawCause }
+      : normalizeRootCause(rawCause);
+
+  return {
+    scenario_id: value.scenario_id,
+    status: normalizeStatus(value.status),
+    real_customer_sli: typeof value.real_customer_sli === 'number' ? value.real_customer_sli : null,
+    slo_breached: typeof value.slo_breached === 'boolean' ? value.slo_breached : Boolean(value.slo_breached),
+    root_cause: rootCause,
+    safety_reason: typeof value.safety_reason === 'string' ? value.safety_reason : '',
+    ai_summary: typeof value.ai_summary === 'string' ? value.ai_summary : '',
+    run_id: typeof value.run_id === 'number' ? value.run_id : undefined,
+    details: isRecord(value.details) ? value.details : undefined,
+    run_at: value.created_at_utc,
+  };
+}
+
+const catalogById = new Map(scenarios.map((entry) => [entry.id, entry]));
+
+function partForId(id: string): 'I' | 'II' {
+  return /^[A-H]$/.test(id) ? 'I' : 'II';
+}
+
+/**
+ * ``GET /api/scenarios`` returns a bare string array (["A","B",...]). An array
+ * of summary objects is also accepted for forward compatibility. Bare letters
+ * get a generic label, optionally enriched with this bundle's own demo-library
+ * copy; no fixture facts are invented here.
+ */
+function toScenarioSummary(item: unknown): ScenarioSummary | null {
+  const record = typeof item === 'string' ? { id: item } : isRecord(item) ? item : null;
+  if (record === null || typeof record.id !== 'string' || !record.id.trim()) return null;
+
+  const id = record.id.trim();
+  const known = catalogById.get(id);
+  return {
+    id,
+    title: typeof record.title === 'string' && record.title ? record.title : known?.title ?? `Scenario ${id}`,
+    part: record.part === 'I' || record.part === 'II' ? record.part : partForId(id),
+    description: typeof record.description === 'string' ? record.description : known?.description ?? '',
+  };
+}
+
+// --------------------------------------------------------------------------- transport
 async function readJson(response: Response): Promise<unknown> {
   return response.json() as Promise<unknown>;
 }
@@ -382,56 +564,76 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
     }
 
     return await readJson(response);
+  } catch (error) {
+    // Only transport-level failures are "offline" events; a returned HTTP
+    // response (including 4xx domain errors above) is always rethrown so a
+    // successful API payload can never be masked as demo mode.
+    if (error instanceof OpsApiHttpError) throw error;
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new OpsApiNetworkError(`Operations API request timed out after ${REQUEST_TIMEOUT_MS}ms`);
+    }
+    throw new OpsApiNetworkError(
+      error instanceof Error && error.message ? error.message : 'Operations API request failed',
+    );
   } finally {
     clearTimeout(timeout);
   }
 }
 
+// --------------------------------------------------------------------------- public API
 export async function listScenarios(): Promise<ScenarioSummary[]> {
   try {
     const data = await request('/api/scenarios');
-    if (!Array.isArray(data) || !data.every(isScenarioSummary)) {
-      throw new TypeError('Unusable scenarios response');
-    }
+    if (!Array.isArray(data)) throw new TypeError('Scenarios response is not an array');
+    const summaries = data
+      .map(toScenarioSummary)
+      .filter((entry): entry is ScenarioSummary => entry !== null);
     demoMode = false;
-    return data;
+    return summaries;
   } catch (error) {
-    if (error instanceof OpsApiHttpError && error.status < 500) throw error;
-    demoMode = true;
-    return clone(scenarios);
+    if (error instanceof OpsApiNetworkError || (error instanceof OpsApiHttpError && error.status >= 500)) {
+      demoMode = true;
+      return clone(scenarios);
+    }
+    throw error;
   }
 }
 
 export async function runScenario(id: string): Promise<IncidentResult> {
   try {
     const data = await request(`/api/scenarios/${encodeURIComponent(id)}/run`, { method: 'POST' });
-    if (!isIncidentResult(data)) throw new TypeError('Unusable scenario run response');
+    const result = normalizeIncident(data);
     demoMode = false;
-    return data;
+    return result;
   } catch (error) {
-    if (error instanceof OpsApiHttpError && error.status < 500) throw error;
-    const result = mockResults[id];
-    if (!result) throw new Error(`Unknown scenario: ${id}`);
-    demoMode = true;
-    const run = clone(result);
-    demoHistory = [{ ...run, run_at: new Date().toISOString() }, ...demoHistory]
-      .slice(0, 100);
-    return run;
+    if (error instanceof OpsApiNetworkError || (error instanceof OpsApiHttpError && error.status >= 500)) {
+      const result = mockResults[id];
+      if (!result) throw new Error(`Unknown scenario: ${id}`);
+      demoMode = true;
+      const run = clone(result);
+      demoHistory = [{ ...run, run_at: new Date().toISOString() }, ...demoHistory]
+        .slice(0, 100);
+      return run;
+    }
+    throw error;
   }
 }
 
 export async function getHistory(): Promise<HistoryEntry[]> {
   try {
     const data = await request('/api/history');
-    if (!Array.isArray(data) || !data.every(isHistoryEntry)) {
-      throw new TypeError('Unusable history response');
-    }
+    if (!Array.isArray(data)) throw new TypeError('History response is not an array');
+    const entries = data.map(normalizeHistoryEntry);
+    // Backend rows are newest-first; sort defensively so the panel always is.
+    entries.sort((a, b) => b.run_at.localeCompare(a.run_at));
     demoMode = false;
-    return data;
+    return entries;
   } catch (error) {
-    if (error instanceof OpsApiHttpError && error.status < 500) throw error;
-    demoMode = true;
-    return clone(demoHistory);
+    if (error instanceof OpsApiNetworkError || (error instanceof OpsApiHttpError && error.status >= 500)) {
+      demoMode = true;
+      return clone(demoHistory);
+    }
+    throw error;
   }
 }
 

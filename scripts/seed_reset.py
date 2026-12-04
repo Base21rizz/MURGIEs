@@ -12,12 +12,14 @@ recreates it with the SQLite-WAL conventions the platform mandates
 (``PRAGMA journal_mode=WAL`` and ``busy_timeout=5000`` for the Event
 Store / Transactional Outbox / Idempotency tables) and loads the SHIPPED
 fixtures read-only. It never modifies ``fixtures/`` and never commits DB
-files (``.gitignore`` already covers ``*.db``/``*.sqlite*``/``.env``; the
-default ``.local/`` location is likewise untracked team convention).
+files (``.gitignore`` already covers ``*.db``/``*.sqlite*``/``.env``); the
+database itself lives OUTSIDE the repo (AGENTS.md §14D).
 
 Location: ``--db PATH`` overrides everything; otherwise the
 ``CHABAGAN_DB_PATH`` environment variable wins; otherwise the default is
-``<repo>/.local/chabagan_ops.db``. Works from any working directory.
+``<system temp dir>/chabagan_ops.db`` (the same convention as the
+adapters, so no ``*.db*`` file is ever left inside the repo). Works from
+any working directory.
 
 ``--regenerate`` caveat: it re-runs ``tools/make_fixtures.py`` with the
 default seed (20261203) BEFORE loading, which deterministically rewrites
@@ -41,7 +43,8 @@ import os
 import sqlite3
 import subprocess
 import sys
-from datetime import UTC, datetime
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -111,11 +114,15 @@ def _log(message: str, quiet: bool) -> None:
 
 
 def default_db_path() -> Path:
-    """$CHABAGAN_DB_PATH if set, else <repo>/.local/chabagan_ops.db."""
+    """$CHABAGAN_DB_PATH if set, else <system temp dir>/chabagan_ops.db.
+
+    Matches the adapters' resolution order (AGENTS.md §14D): the database is
+    an untracked artifact and must never live inside the repo.
+    """
     env_value = os.environ.get("CHABAGAN_DB_PATH")
     if env_value:
         return Path(env_value).expanduser()
-    return ROOT / ".local" / "chabagan_ops.db"
+    return Path(tempfile.gettempdir()) / "chabagan_ops.db"
 
 
 def reset_database(db_path: Path, quiet: bool) -> sqlite3.Connection:
@@ -246,7 +253,7 @@ def load_registrations(
     connection: sqlite3.Connection, registrations: list[dict]
 ) -> None:
     """Insert every registration in ONE transaction (all-or-nothing)."""
-    loaded_at = datetime.now(UTC).isoformat()
+    loaded_at = datetime.now(timezone.utc).isoformat()
     connection.execute("BEGIN")
     for statement in SCHEMA_STATEMENTS:
         connection.execute(statement)
@@ -306,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--db",
         default=None,
-        help="DB path (default: $CHABAGAN_DB_PATH or <repo>/.local/chabagan_ops.db)",
+        help="DB path (default: $CHABAGAN_DB_PATH or <tempdir>/chabagan_ops.db)",
     )
     parser.add_argument(
         "--regenerate",

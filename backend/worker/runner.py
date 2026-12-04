@@ -9,10 +9,16 @@ back a FastAPI endpoint, a CLI or a background worker.
 
 Integration rules
 -----------------
-* **Core is optional.** If Person 1's ``core`` package exposes
-  ``analyze_scenario``/``run_scenario`` (or ``core.pipeline.analyze_scenario``),
-  its verified decision is merged over the deterministic fallback.  While ``core``
-  is unimplemented the fallback still returns every AGENTS output field.
+* **Core is preferred, fallback is a safety net.** When the ``core`` package
+  exposes ``analyze_incident`` (``core.analyze_incident`` /
+  ``core.engine.analyze_incident``), its verified 7-field decision - status,
+  SLI, breach flag, root cause, safety reason, narrative - is merged over the
+  deterministic fallback, and the rollback history recorded in this platform's
+  store is passed in so the engine's repeat-fix guard can fire. Legacy
+  candidate names (``analyze_scenario``/``run_scenario``) are still tried for
+  compatibility; while ``core`` is unimplemented the fallback still returns
+  every AGENTS output field, and ``NO_DATA`` stays reserved for fixtures that
+  are genuinely absent, unreadable or unmeasurable by both paths.
 * **No hard-coded outcomes per scenario ID.** The fallback derives the SLI from the
   fixture's own request observations and the cause from its own change records.
 * **Failures never crash the caller.** Missing/malformed fixtures and storage
@@ -29,12 +35,12 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
@@ -47,8 +53,17 @@ LOW_TRAFFIC_MIN_ATTEMPTS = 100
 """Below this many first attempts the indicator is reported but not conclusive."""
 AUTONOMY_LEVEL = "L1"
 """Suggest-only: the worker never executes remediation on its own."""
+ROLLBACK_HISTORY_WINDOW = timedelta(hours=24)
+"""How far back recorded rollbacks are fed to the engine's repeat-fix guard.
+
+Matches the store's default repeat window by design (see
+``adapters.sqlite_store.REPEAT_WINDOW_DEFAULT``); the store itself is owned
+by another lane and is not widened here.
+"""
 
 _CORE_CANDIDATES = (
+    ("core", "analyze_incident"),
+    ("core.engine", "analyze_incident"),
     ("core", "analyze_scenario"),
     ("core", "run_scenario"),
     ("core.pipeline", "analyze_scenario"),
@@ -61,13 +76,19 @@ def _candidate_paths(scenario_id: str) -> list[Path]:
 
     AGENTS §17 errata take precedence, so the corrected fixture is preferred when
     one exists; the shipped Part I ``scenario-{id}.compact.json`` remains a fallback.
+    The agentic fault set has no ``scenario-R`` file of its own - it IS the
+    fixture for that scenario letter, and the engine handles its format natively
+    (guardrail replay), so it is tried last for that id only.
     """
-    return [
+    paths = [
         _FIXTURES_DIR / "corrected" / f"scenario-{scenario_id}.compact.json",
         _FIXTURES_DIR / f"scenario-{scenario_id}.compact.json",
         _FIXTURES_DIR / "advanced" / f"scenario-{scenario_id}.json",
         _FIXTURES_DIR / "advanced" / "variants" / f"{scenario_id}.json",
     ]
+    if scenario_id.strip().upper() == "R":
+        paths.append(_FIXTURES_DIR / "agentic" / "llm-faults.json")
+    return paths
 
 
 def load_fixture(
@@ -303,7 +324,12 @@ def _no_data_decision(scenario_id: str, reason: str) -> dict[str, Any]:
 def _merge_core(
     decision: dict[str, Any], core_output: Mapping[str, Any], scenario_id: str
 ) -> dict[str, Any]:
-    """Overlay a core-provided decision while keeping runner-owned identity."""
+    """Overlay the engine's 7-field decision while keeping runner-owned identity.
+
+    ``root_cause`` is taken verbatim - a ``None`` from the engine is an
+    explicit cause decline and must REPLACE the fallback's guess so the two
+    never disagree; every other engine key is copied whenever present.
+    """
     merged = dict(decision)
     for key in (
         "status",
@@ -311,8 +337,9 @@ def _merge_core(
         "slo_breached",
         "root_cause",
         "safety_reason",
+        "ai_summary",
     ):
-        if key in core_output and core_output[key] is not None:
+        if key in core_output:
             merged[key] = core_output[key]
     merged["scenario_id"] = scenario_id
     details = dict(decision.get("details") or {})
@@ -331,16 +358,37 @@ def _import_optional(module_name: str) -> Any | None:
         return None
 
 
-def _invoke_optional(candidate: Any, fixture: Mapping[str, Any]) -> Any | None:
-    """Call a collaborator, treating any failure as 'not available'."""
+def _invoke_optional(
+    candidate: Any, fixture: Mapping[str, Any], rollback_history: list | None = None
+) -> Any | None:
+    """Call a collaborator, treating any failure as 'not available'.
+
+    ``analyze_incident`` accepts the platform's rollback history as its second
+    argument; a candidate without that parameter (legacy names) is retried
+    single-argument.
+    """
     try:
+        if rollback_history:
+            return candidate(dict(fixture), rollback_history)
         return candidate(dict(fixture))
+    except TypeError:
+        try:
+            return candidate(dict(fixture))
+        except Exception:  # noqa: BLE001 - a broken core must not break the worker
+            return None
     except Exception:  # noqa: BLE001 - a broken core must not break the worker
         return None
 
 
-def _call_core(fixture: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
-    """Call Person 1's core adapter when one is present, else return ``(None, None)``."""
+def _call_core(
+    fixture: Mapping[str, Any], rollback_history: list | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Call the core engine when one is present, else return ``(None, None)``.
+
+    ``analyze_incident`` is tried first (with the recorded rollback history so
+    its repeat-fix guard can fire); the legacy ``analyze_scenario`` /
+    ``run_scenario`` names remain as single-argument fallbacks.
+    """
     for module_name, attribute in _CORE_CANDIDATES:
         module = _import_optional(module_name)
         if module is None:
@@ -348,13 +396,75 @@ def _call_core(fixture: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str |
         candidate = getattr(module, attribute, None)
         if not callable(candidate):
             continue
-        output = _invoke_optional(candidate, fixture)
+        output = _invoke_optional(candidate, fixture, rollback_history)
         if isinstance(output, Mapping) and _text(output.get("status")):
             return dict(output), f"{module_name}.{attribute}"
     return None, None
 
 
+def _recent_rollback_history(
+    store: Any, *, within: timedelta | None = None
+) -> list[dict[str, Any]] | None:
+    """Every rollback the platform recorded recently, regardless of service.
+
+    ``SqliteStore`` (owned by another lane) exposes per-``(service, field)``
+    queries only, while the engine's repeat-fix guard wants the whole recent
+    history. Rather than widening that adapter, this helper opens the SAME
+    database file with the stdlib :mod:`sqlite3` module and runs a single
+    SELECT (it never writes). Each decoded row already carries ``field`` plus
+    the recorded identity keys - exactly the shape ``core``'s safety gate
+    matches on.
+
+    Returns ``None`` whenever the history cannot be read (missing table,
+    locked database, storage error); the engine then relies on its in-data
+    revert evidence, exactly as if no history existed. A missing database file
+    means no rollback was ever recorded and returns ``[]``.
+    """
+    path = getattr(store, "db_path", None)
+    if getattr(store, "is_memory", False) or path is None:
+        return None
+    if not Path(path).is_file():
+        return []
+    window = ROLLBACK_HISTORY_WINDOW if within is None else within
+    cutoff = (datetime.now(timezone.utc) - window).isoformat(timespec="microseconds")
+    try:
+        import sqlite3
+
+        conn = sqlite3.connect(str(path), timeout=5.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT service, field, object_kind, object_name, outcome, "
+                "note, executed_at_utc FROM rollbacks "
+                "WHERE executed_at_utc >= ? AND outcome IN ('executed', 'failed') "
+                "ORDER BY executed_at_utc DESC LIMIT 100",
+                (cutoff,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - history is best-effort, never fatal
+        return None
+    return [dict(row) for row in rows]
+
+
 # --------------------------------------------------------------------------- history
+def _cause_note(root_cause: Any) -> str | None:
+    """One-line cause description for history events (dict or string cause)."""
+    if isinstance(root_cause, Mapping):
+        parts = [str(root_cause.get("cause_type") or "attributed_cause")]
+        target = (
+            root_cause.get("object")
+            or root_cause.get("object_name")
+            or root_cause.get("service")
+        )
+        if target:
+            parts.append(f"on {target}")
+        if root_cause.get("field"):
+            parts.append(f"field {root_cause.get('field')}")
+        return _text(" ".join(parts), 240)
+    return _text(root_cause)
+
+
 def _history_events(
     decision: Mapping[str, Any], scenario_id: str, now: str, rollback_recent: bool
 ) -> list[dict[str, Any]]:
@@ -386,7 +496,7 @@ def _history_events(
                 "actor": "worker",
                 "role": "system",
                 "entity_id": scenario_id,
-                "note": _text(decision.get("root_cause")),
+                "note": _cause_note(decision.get("root_cause")),
             }
         )
     else:
@@ -428,9 +538,49 @@ def _trajectory(fixture_name: str, adapter: str) -> list[dict[str, str]]:
     ]
 
 
+_CORE_REFUSAL_STATUSES = frozenset(
+    {
+        "HOLD_FOR_HUMAN_APPROVAL",
+        "ESCALATE_TO_HUMAN",
+    }
+)
+"""Engine verdicts produced by a named guard: their safety_reason is a refusal."""
+
+
+def _safety_refusals(
+    decision: Mapping[str, Any], used_core: bool, rollback_recent: bool
+) -> list[str]:
+    """Reasons an automated action was refused, oldest fact first.
+
+    With the engine present these are its own guard reasons (every HOLD /
+    ESCALATE verdict is produced by a named guard in the safety chain); the
+    fallback path keeps its rollback-loop refusal.
+    """
+    refusals: list[str] = []
+    if used_core:
+        status = str(decision.get("status") or "")
+        reason = _text(decision.get("safety_reason"))
+        if status.upper() in _CORE_REFUSAL_STATUSES and reason:
+            refusals.append(reason)
+    if rollback_recent:
+        refusals.append(
+            "This service and field were already rolled back within the "
+            "look-back window; a human must review before another automated "
+            "change."
+        )
+    return refusals
+
+
 # --------------------------------------------------------------------------- public API
 def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]:
     """Run one scenario end to end and return the persisted decision dict.
+
+    The engine (``core.analyze_incident``) is the primary decision maker when
+    importable: its 7 fields overlay the deterministic fallback, and the
+    rollback history recorded in this platform's store is passed in so the
+    engine's repeat-fix guard can fire. The fallback stays as a safety net
+    for a missing or broken core; ``NO_DATA`` is reserved for fixtures that
+    are genuinely absent, unreadable or unmeasurable by BOTH paths.
 
     Args:
         scenario_id: Scenario letter/identifier, e.g. ``"A"``.
@@ -444,21 +594,67 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
     fixture, fixture_path, error = load_fixture(scenario_id)
     safe_id = scenario_id.strip() if isinstance(scenario_id, str) else str(scenario_id)
 
+    # Storage and rollback history come first: the engine's repeat-fix guard
+    # needs what this platform already rolled back, and the fallback needs
+    # the same store for its own hold rule.
+    store = None
+    storage_error: str | None = None
+    rollback_history: list[dict[str, Any]] | None = None
+    try:
+        from adapters.sqlite_store import SqliteStore
+
+        store = SqliteStore(db_path)
+        rollback_history = _recent_rollback_history(store)
+    except Exception as exc:  # noqa: BLE001 - storage outage must not lose the decision
+        storage_error = f"{type(exc).__name__}: {exc}"
+        store = None
+
+    used_core = False
+    stats: dict[str, Any] | None = None
+    stats_error: str | None = None
+    service: str | None = None
+    field: str | None = None
+
     if fixture is None or fixture_path is None:
         decision = _no_data_decision(safe_id, error or "fixture unavailable")
         decision["details"]["fixture_path"] = None
         adapter = "none"
-        rollback_recent = False
-        service = field = None
     else:
         try:
             stats = compute_stats(fixture)
         except (TypeError, ValueError) as exc:
-            decision = _no_data_decision(safe_id, str(exc))
+            # A shape the fallback cannot measure (e.g. the agentic fault
+            # set) is still handled natively by the engine; only a missing
+            # engine turns it into NO_DATA.
+            stats_error = str(exc)
+
+        core_output, core_adapter = _call_core(fixture, rollback_history)
+        if core_output is not None:
+            used_core = True
+            adapter = core_adapter or "core"
+            if stats is None:
+                base = _no_data_decision(
+                    safe_id, stats_error or "fallback measurement unavailable"
+                )
+                fallback_service = fallback_field = None
+            else:
+                base = _base_decision(safe_id, fixture, stats)
+                fallback_service = base.pop("service", None)
+                fallback_field = base.pop("field", None)
+            decision = _merge_core(base, core_output, safe_id)
+            decision["details"]["fixture_path"] = str(fixture_path)
+            cause = decision.get("root_cause")
+            if isinstance(cause, Mapping):
+                service = _text(cause.get("service")) or _text(cause.get("object_name"))
+                field = _text(cause.get("field"))
+            else:
+                service, field = fallback_service, fallback_field
+        elif stats is None:
+            decision = _no_data_decision(
+                safe_id, stats_error or "fixture not measurable"
+            )
             decision["details"]["fixture_path"] = str(fixture_path)
             adapter = "none"
-            rollback_recent = False
-            service = field = None
         else:
             decision = _base_decision(safe_id, fixture, stats)
             decision["details"]["fixture_path"] = str(fixture_path)
@@ -466,45 +662,41 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
             service = decision.pop("service", None)
             field = decision.pop("field", None)
 
-            core_output, core_adapter = _call_core(fixture)
-            if core_output is not None:
-                decision = _merge_core(decision, core_output, safe_id)
-                decision["details"]["fixture_path"] = str(fixture_path)
-                adapter = core_adapter or "core"
-
-            rollback_recent = False
-
-    store = None
-    storage_error: str | None = None
-    try:
-        from backend.adapters.sqlite_store import SqliteStore
-
-        store = SqliteStore(db_path)
-        if service and field:
+    rollback_recent = False
+    if store is not None and service and field:
+        try:
             rollback_recent = bool(store.was_rolled_back_recently(service, field))
-    except Exception as exc:  # noqa: BLE001 - storage outage must not lose the decision
-        storage_error = f"{type(exc).__name__}: {exc}"
-        store = None
+        except Exception as exc:  # noqa: BLE001 - report, never crash the caller
+            storage_error = f"{type(exc).__name__}: {exc}"
 
-    if rollback_recent:
+    if rollback_recent and not used_core:
+        # Fallback safety net (engine absent): never loop another rollback.
         decision["status"] = "HELD"
         decision["safety_reason"] = (
             "This service and field were already rolled back within the look-back "
             "window; a human must review before another automated change."
         )
+    # With the engine present its verdict stands: the same store history was
+    # already evaluated by the engine's repeat-fix guard, so the fact is
+    # recorded in safety_refusals/history instead of overriding the status.
 
-    now = datetime.now(UTC).isoformat(timespec="seconds")
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     raw_telemetry = {
         "title": fixture.get("title") if fixture else None,
         "errata": fixture.get("errata") if fixture else None,
         "log_lines": fixture.get("log_lines") if fixture else None,
         "config_revisions": fixture.get("config_revisions") if fixture else None,
     }
-    from backend.adapters import summarize_incident
+    if not _text(decision.get("ai_summary")):
+        from adapters import summarize_incident
 
-    decision["ai_summary"] = summarize_incident(decision, raw_telemetry)
+        decision["ai_summary"] = summarize_incident(decision, raw_telemetry)
 
     details = dict(decision.get("details") or {})
+    if used_core and stats is not None:
+        # The engine's SLI excludes canary/mesh/retry traffic; relabel the
+        # method so the api's sli block never misdescribes the merged value.
+        details["sli_method"] = "engine: exclusion-applied user-visible SLI"
     details.update(
         {
             "adapter": adapter,
@@ -515,7 +707,7 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
             "trajectory": _trajectory(
                 fixture_path.name if fixture_path else "unavailable", adapter
             ),
-            "safety_refusals": ([decision["safety_reason"]] if rollback_recent else []),
+            "safety_refusals": _safety_refusals(decision, used_core, rollback_recent),
         }
     )
     decision["details"] = details

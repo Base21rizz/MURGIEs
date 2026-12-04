@@ -658,10 +658,14 @@ export async function setAutonomyLevel(level: AutonomyLevel): Promise<'live' | '
   }
 }
 
-/** Engages the platform-wide Kill Switch (snap to L0, halt execution). Same live/demo fallback contract. */
+/** Engages the platform-wide Kill Switch. The backend models L0 as the kill switch (`POST /api/autonomy {level:"L0"}`). Same live/demo fallback contract. */
 export async function triggerKillSwitch(): Promise<'live' | 'demo'> {
   try {
-    await request('/api/kill-switch', { method: 'POST' });
+    await request('/api/autonomy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ level: 'L0' }),
+    });
     demoMode = false;
     return 'live';
   } catch (error) {

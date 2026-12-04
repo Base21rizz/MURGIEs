@@ -26,7 +26,6 @@ const statusConfig: Record<IncidentStatus, { label: string; className: string }>
   NO_DATA: {
     label: 'No data',
     className: 'border-slate-600/50 bg-slate-700/25 text-slate-300',
-    icon: CircleAlert,
   },
 };
 

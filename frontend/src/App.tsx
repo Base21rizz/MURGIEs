@@ -454,12 +454,11 @@ export default function App() {
             <section className="ribbon-stage relative flex min-h-[45vh] flex-1 flex-col items-center justify-center gap-3 overflow-hidden rounded-xl border border-white/[0.06] bg-black/[0.06]" aria-label="Live incident ribbon visualization">
               <ChromeRibbonsCanvas state={visualState} />
               {(visualState === 'hazard' || killSwitch) && (
-                <div className="relative z-10 flex w-full max-w-md flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/50 bg-red-600/20 px-3.5 py-2.5 shadow-2xl backdrop-blur-md" role="alert">
+                <div className="relative z-10 flex w-full max-w-md items-center justify-center gap-2 rounded-xl border border-red-500/50 bg-red-600/20 px-3.5 py-2.5 shadow-2xl backdrop-blur-md" role="alert">
                   <span className="flex items-center gap-2 text-xs font-semibold tracking-wide text-red-100">
                     <span className="h-2.5 w-2.5 animate-ping rounded-full bg-red-500" />
                     KILL SWITCH ENGAGED (L0) • HUMAN TAKE OVER REQUIRED
                   </span>
-                  <span className="rounded-lg bg-red-500 px-2.5 py-1 font-mono text-[0.62rem] font-semibold text-white">TAKE OVER</span>
                 </div>
               )}
               {!running && !result && <div className="relative z-10 w-full max-w-md p-4"><EmptyState scenarioTitle={currentScenario?.title} /></div>}

@@ -57,38 +57,39 @@ export function AutonomyControl({ level, onChange, killSwitch, onEngageKillSwitc
   const active = LEVELS.find((entry) => entry.id === level) ?? LEVELS[0];
 
   return (
-    <div className="flex items-center gap-2.5" role="group" aria-label="Autonomy and guardrail control">
-      <div className="flex min-w-0 flex-col gap-1">
-        {/* 4-stop slider with connector ticks */}
-        <div
-          className={`flex items-center rounded-lg border border-white/10 bg-black/25 p-1 transition-opacity ${killSwitch ? 'pointer-events-none opacity-40' : ''}`}
-          aria-disabled={killSwitch}
-        >
-          {LEVELS.map((entry, index) => (
-            <div key={entry.id} className="flex items-center">
-              <button
-                type="button"
-                onClick={() => onChange(entry.id)}
-                aria-pressed={level === entry.id}
-                aria-label={`${entry.id} — ${entry.name}`}
-                title={`${entry.id} — ${entry.name}: ${entry.explain}`}
-                className={`rounded-md border px-2 py-1 font-mono text-[0.68rem] font-bold transition ${
-                  level === entry.id ? entry.activeClass : `border-transparent text-slate-500 hover:text-slate-300`
-                }`}
-              >
-                {entry.id}
-              </button>
-              {index < LEVELS.length - 1 && <span className="h-px w-1.5 bg-white/15" aria-hidden="true" />}
-            </div>
-          ))}
-        </div>
-        {/* 1-line live explanation of the selected level */}
-        <p className={`truncate text-[0.6rem] leading-3 ${killSwitch ? 'text-red-300/90' : active.textClass}`}>
-          {killSwitch
-            ? 'Kill Switch engaged — autonomy locked at L0 until Re-arm'
-            : `${active.id} — ${active.name}: ${active.explain}`}
-        </p>
+    <div className="flex min-w-0 flex-1 items-center gap-2.5" role="group" aria-label="Autonomy and guardrail control">
+      {/* 4-stop slider: stops stretch the FULL track width, same h-9 chrome as the search bar */}
+      <div
+        className={`flex h-9 min-w-0 flex-1 items-stretch rounded-lg border border-white/10 bg-black/25 p-1 transition-opacity sm:max-w-[15rem] ${killSwitch ? 'pointer-events-none opacity-40' : ''}`}
+        aria-disabled={killSwitch}
+      >
+        {LEVELS.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            onClick={() => onChange(entry.id)}
+            aria-pressed={level === entry.id}
+            aria-label={`${entry.id} — ${entry.name}`}
+            title={`${entry.id} — ${entry.name}: ${entry.explain}`}
+            className={`flex flex-1 items-center justify-center rounded-md border font-mono text-[0.68rem] font-bold transition ${
+              level === entry.id ? entry.activeClass : `border-transparent text-slate-500 hover:text-slate-300`
+            }`}
+          >
+            {entry.id}
+          </button>
+        ))}
       </div>
+
+      {/* 1-line live explanation of the selected level, on the same row height */}
+      <p
+        className={`hidden min-w-0 flex-1 truncate text-[0.62rem] leading-4 sm:block ${
+          killSwitch ? 'text-red-300/90' : active.textClass
+        }`}
+      >
+        {killSwitch
+          ? 'Kill Switch engaged — autonomy locked at L0 until Re-arm'
+          : `${active.id} — ${active.name}: ${active.explain}`}
+      </p>
 
       {/* Prominent red Kill Switch / Re-arm */}
       {!killSwitch ? (
@@ -104,7 +105,7 @@ export function AutonomyControl({ level, onChange, killSwitch, onEngageKillSwitc
       ) : (
         <div className="flex shrink-0 items-center gap-1.5">
           <span
-            className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/60 bg-red-500/25 px-2.5 py-2 text-[0.68rem] font-bold uppercase tracking-wider text-red-100"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-400/60 bg-red-500/25 px-2.5 text-[0.68rem] font-bold uppercase tracking-wider text-red-100"
             role="status"
           >
             <span className="h-2 w-2 animate-pulse rounded-full bg-red-400" aria-hidden="true" />
@@ -113,7 +114,7 @@ export function AutonomyControl({ level, onChange, killSwitch, onEngageKillSwitc
           <button
             type="button"
             onClick={onRearm}
-            className="rounded-lg border border-white/15 bg-black/25 px-2.5 py-2 text-[0.68rem] font-semibold text-slate-300 transition hover:border-white/25 hover:bg-white/[0.06] hover:text-white"
+            className="inline-flex h-9 items-center rounded-lg border border-white/15 bg-black/25 px-2.5 text-[0.68rem] font-semibold text-slate-300 transition hover:border-white/25 hover:bg-white/[0.06] hover:text-white"
             title="Re-arm the platform and unlock the autonomy slider"
           >
             Re-arm

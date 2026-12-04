@@ -100,7 +100,7 @@ def _decision_sentences(decision: Mapping[str, Any]) -> list[str]:
     slo_breached = bool(decision.get("slo_breached"))
     sli = _as_float(decision.get("real_customer_sli"))
     cause = _one_line(decision.get("root_cause"))
-    guard = _one_line(decision.get("safety_reason"))
+    guard = _one_line(decision.get("safety_reason")).rstrip(" .")
 
     if scenario:
         sentences = [f"Scenario {scenario} is currently {status}."]

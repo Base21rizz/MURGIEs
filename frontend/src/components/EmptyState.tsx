@@ -6,7 +6,7 @@ interface EmptyStateProps {
 
 export function EmptyState({ scenarioTitle }: EmptyStateProps) {
   return (
-    <section className="panel relative flex min-h-[26rem] items-center justify-center overflow-hidden px-6 py-12 text-center" aria-label="No incident analysis selected">
+    <section className="panel relative flex min-h-[19rem] items-center justify-center overflow-hidden px-5 py-8 text-center" aria-label="No incident analysis selected">
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(16,185,129,0.07),transparent_55%)]" />
       <div className="relative max-w-md">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-300 shadow-glow">

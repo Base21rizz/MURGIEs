@@ -16,7 +16,7 @@ const verdictCopy: Record<IncidentStatus, string> = {
 
 export function SafetyGateCard({ result }: SafetyGateCardProps) {
   return (
-    <section className="panel p-5 sm:p-6" aria-labelledby="safety-gate-title">
+    <section className="panel p-4" aria-labelledby="safety-gate-title">
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="eyebrow">Decision boundary</p>

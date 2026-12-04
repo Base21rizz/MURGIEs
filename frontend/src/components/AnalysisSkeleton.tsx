@@ -7,9 +7,9 @@ export function AnalysisSkeleton() {
         <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />
         Correlating telemetry, change evidence, and safety policy…
       </div>
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-4">
         {[0, 1].map((item) => (
-          <div key={item} className="panel p-6">
+          <div key={item} className="panel p-4">
             <div className="skeleton h-3 w-28 rounded" />
             <div className="skeleton mt-4 h-5 w-44 rounded" />
             <div className="skeleton mt-8 h-10 w-36 rounded" />

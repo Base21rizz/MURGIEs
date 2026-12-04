@@ -35,11 +35,11 @@ export function HistoryPanel({ entries, loading, error, onSelect, onRefresh }: H
         )}
 
         {loading && entries.length === 0 ? (
-          <div className="grid gap-2 md:grid-cols-2" aria-label="Loading analysis history">
+          <div className="grid gap-2" aria-label="Loading analysis history">
             {[0, 1, 2].map((item) => <div key={item} className="skeleton h-20 rounded-xl" />)}
           </div>
         ) : entries.length > 0 ? (
-          <div className="grid gap-2 md:grid-cols-2">
+          <div className="grid gap-2">
             {entries.slice(0, 8).map((entry, index) => (
               <button
                 key={`${entry.scenario_id}-${entry.run_at}-${index}`}

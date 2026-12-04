@@ -16,7 +16,7 @@ export function CustomerHealthCard({ result }: CustomerHealthCardProps) {
     : `${delta > 0 ? '+' : '−'}${Math.abs(delta).toFixed(3)} percentage points vs target`;
 
   return (
-    <section className="panel p-5 sm:p-6" aria-labelledby="customer-health-title">
+    <section className="panel p-4" aria-labelledby="customer-health-title">
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="eyebrow">Customer experience</p>
@@ -35,7 +35,7 @@ export function CustomerHealthCard({ result }: CustomerHealthCardProps) {
       ) : (
         <>
           <div className="mt-5 flex flex-wrap items-end justify-between gap-3">
-            <p className="font-mono text-3xl font-semibold tracking-tight text-white sm:text-4xl">{formatSli(value)}</p>
+            <p className="font-mono text-2xl font-semibold tracking-tight text-white">{formatSli(value)}</p>
             <p className="pb-1 text-xs text-slate-400">Target <span className="font-mono font-semibold text-slate-200">{target.toFixed(3)}%</span></p>
           </div>
 

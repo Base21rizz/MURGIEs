@@ -11,78 +11,143 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  * {
-    box-sizing: border-box;
-  }
+  * { box-sizing: border-box; }
 
   html {
     min-width: 320px;
-    background: #060b16;
+    background: #050507;
   }
 
   body {
     margin: 0;
     min-width: 320px;
     min-height: 100vh;
-    background:
-      radial-gradient(circle at 85% -10%, rgba(16, 185, 129, 0.08), transparent 32rem),
-      radial-gradient(circle at 10% 70%, rgba(20, 184, 166, 0.045), transparent 30rem),
-      #060b16;
+    background: #050507;
     color: #e2e8f0;
   }
 
   button,
-  input {
-    font: inherit;
-  }
+  input,
+  select { font: inherit; }
 
   button,
-  summary {
-    -webkit-tap-highlight-color: transparent;
-  }
+  summary { -webkit-tap-highlight-color: transparent; }
 
   button:focus-visible,
   input:focus-visible,
+  select:focus-visible,
   summary:focus-visible {
-    outline: 2px solid #34d399;
+    outline: 2px solid #67e8f9;
     outline-offset: 3px;
   }
 
+  select option {
+    background: #0a0c10;
+    color: #e2e8f0;
+  }
+
   ::selection {
-    background: rgba(52, 211, 153, 0.28);
-    color: #f0fdf4;
+    background: rgba(103, 232, 249, 0.24);
+    color: #ecfeff;
   }
 }
 
 @layer components {
   .panel {
-    @apply rounded-2xl border border-slate-800/80 bg-ink-850/90 shadow-panel backdrop-blur-sm;
+    @apply rounded-xl border border-white/10 bg-[#0a0c10]/[0.72] shadow-2xl backdrop-blur-md;
   }
 
   .eyebrow {
-    @apply text-[0.68rem] font-semibold uppercase tracking-[0.18em] text-slate-500;
+    @apply text-[0.62rem] font-semibold uppercase tracking-[0.18em] text-slate-500;
   }
 
   .technical-value {
-    @apply break-words rounded-lg border border-slate-800/80 bg-ink-950/60 px-3 py-2.5 font-mono text-xs leading-5 text-slate-200;
+    @apply break-words rounded-lg border border-white/[0.08] bg-black/25 px-3 py-2 font-mono text-[0.68rem] leading-5 text-slate-200;
   }
 
   .icon-button {
-    @apply inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700/80 text-slate-400 transition hover:border-slate-600 hover:bg-slate-800/70 hover:text-white disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/20 text-slate-400 transition hover:border-white/20 hover:bg-white/[0.06] hover:text-white disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .telemetry-label {
+    @apply text-[0.6rem] font-medium uppercase tracking-[0.12em] text-slate-600;
+  }
+
+  .telemetry-value {
+    @apply mt-1 font-mono text-sm font-semibold text-slate-100;
+  }
+
+  .guardrail-badge {
+    @apply inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-[#0a0c10]/75 px-2 py-1.5 text-[0.62rem] font-medium text-slate-300 shadow-lg backdrop-blur-md;
+  }
+
+  .guardrail-badge svg {
+    @apply h-3 w-3 text-cyan-300;
+  }
+
+  .preview-pill {
+    @apply inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-2 text-[0.65rem] font-medium text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200 disabled:cursor-default disabled:opacity-40 sm:px-3;
+  }
+
+  .preview-pill-active {
+    @apply border-white/10 bg-white/[0.08] text-cyan-200 opacity-100;
   }
 }
 
-.app-grid {
+.ops-shell {
+  position: relative;
+  isolation: isolate;
+  background: radial-gradient(circle at 50% 40%, transparent 0, rgba(5, 5, 7, 0.16) 65%, rgba(5, 5, 7, 0.45) 100%);
+}
+
+/* Ambient state-driven backdrop glow behind the HUD (pure black in normal, tinted per state). */
+.ambient-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 0.9s ease, background 0.9s ease;
+}
+
+.viewport-grid {
+  opacity: 0.32;
   background-image:
-    linear-gradient(rgba(148, 163, 184, 0.018) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 163, 184, 0.018) 1px, transparent 1px);
-  background-size: 32px 32px;
+    linear-gradient(rgba(148, 163, 184, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.025) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: linear-gradient(to bottom, black, transparent 90%);
+}
+
+.top-hud {
+  box-shadow: 0 18px 60px -25px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.025);
+}
+
+.ribbon-stage {
+  box-shadow: inset 0 0 80px rgba(0, 0, 0, 0.12);
+}
+
+.ops-shell[data-state='incident'] .panel {
+  border-color: rgba(251, 191, 36, 0.22);
+}
+
+.ops-shell[data-state='incident'] .top-hud {
+  border-color: rgba(251, 191, 36, 0.28);
+}
+
+.ops-shell[data-state='hazard'] .panel,
+.ops-shell[data-state='hazard'] .top-hud {
+  border-color: rgba(248, 63, 83, 0.34);
+}
+
+.hazard-vignette {
+  border: 1px solid rgba(248, 63, 83, 0.45);
+  box-shadow: inset 0 0 95px rgba(220, 38, 38, 0.62), inset 0 0 24px rgba(239, 68, 68, 0.45);
+  animation: hazard-pulse 2.2s ease-in-out infinite;
 }
 
 .skeleton {
   position: relative;
   overflow: hidden;
-  background: rgba(30, 41, 59, 0.55);
+  background: rgba(51, 65, 85, 0.35);
 }
 
 .skeleton::after {
@@ -99,22 +164,30 @@
   scrollbar-width: thin;
 }
 
-.scrollbar-subtle::-webkit-scrollbar {
-  width: 6px;
+.scrollbar-subtle::-webkit-scrollbar { width: 6px; }
+.scrollbar-subtle::-webkit-scrollbar-thumb { border-radius: 999px; background: #334155; }
+
+@keyframes hazard-pulse {
+  0%, 100% {
+    box-shadow: inset 0 0 95px rgba(220, 38, 38, 0.62), inset 0 0 24px rgba(239, 68, 68, 0.45);
+  }
+  50% {
+    box-shadow: inset 0 0 155px rgba(239, 68, 68, 0.88), inset 0 0 42px rgba(248, 113, 113, 0.72);
+  }
 }
 
-.scrollbar-subtle::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: #334155;
+@media (max-width: 639px) {
+  .preview-pill { padding-inline: 0.55rem; }
+  .preview-pill span { font-size: 0.58rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
     scroll-behavior: auto !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+  .hazard-vignette { animation: none; }
 }

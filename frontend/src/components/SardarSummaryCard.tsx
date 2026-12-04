@@ -8,7 +8,7 @@ interface SardarSummaryCardProps {
 export function SardarSummaryCard({ result }: SardarSummaryCardProps) {
   return (
     <section className="panel overflow-hidden" aria-labelledby="sardar-summary-title">
-      <div className="p-5 sm:p-6">
+      <div className="p-4">
         <div className="flex items-start gap-3.5">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-teal-400/20 bg-gradient-to-br from-teal-400/15 to-emerald-400/5 text-teal-300">
             <Sparkles aria-hidden="true" className="h-5 w-5" />
@@ -18,7 +18,7 @@ export function SardarSummaryCard({ result }: SardarSummaryCardProps) {
             <h2 id="sardar-summary-title" className="mt-1.5 text-base font-semibold text-white">What the operator should know</h2>
           </div>
         </div>
-        <p className="mt-5 whitespace-pre-wrap text-sm leading-7 text-slate-300">
+        <p className="mt-4 whitespace-pre-wrap text-xs leading-6 text-slate-300">
           {result.ai_summary || 'No incident summary was supplied. Review the raw evidence before making a decision.'}
         </p>
       </div>

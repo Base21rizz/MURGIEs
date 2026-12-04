@@ -2,7 +2,7 @@
 
 Usage
 -----
-    python api/smoke_test.py
+    python backend/api/smoke_test.py
 
 The test points ``CHABAGAN_DB_PATH`` at a temporary SQLite file and clears
 ``LLM_API_KEY`` (deterministic offline summariser, no network), then drives the
@@ -29,7 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
@@ -346,9 +346,9 @@ def _run_checks() -> int:
     try:
         from fastapi.testclient import TestClient
 
-        from api.main import app
+        from backend.api.main import app
     except Exception as exc:  # noqa: BLE001 - report missing deps as a failure
-        print(f"FAIL import api.main: {type(exc).__name__}: {exc}")
+        print(f"FAIL import backend.api.main: {type(exc).__name__}: {exc}")
         return 1
 
     checks = Checks()

@@ -755,7 +755,7 @@ def _decode_rollback(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _self_demo() -> None:
-    """Manual smoke demo (``python adapters/sqlite_store.py``) using a temp-dir database."""
+    """Manual smoke demo (``python backend/adapters/sqlite_store.py``) using a temp-dir database."""
     from tempfile import TemporaryDirectory
 
     with TemporaryDirectory() as tmp, SqliteStore(Path(tmp) / "demo.db") as store:

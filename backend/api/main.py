@@ -9,7 +9,8 @@ Endpoints
 ``DELETE /api/history``                      clear stored runs for a clean demo
 
 The endpoints stay thin: observation, attribution and persistence live in
-:func:`worker.runner.run_scenario` and :class:`adapters.sqlite_store.SqliteStore`.
+:func:`backend.worker.runner.run_scenario` and
+:class:`backend.adapters.sqlite_store.SqliteStore`.
 This module only translates HTTP to those calls and promotes the runner's
 ``details`` into the AGENTS §7 API <-> UI contract (``sli``, ``exclusions``,
 ``attribution``, ``safety_refusals``, ``history``, ``trajectory``,
@@ -23,9 +24,9 @@ hackathon deployment, not a public service.
 Database selection
 ------------------
 Every request resolves the SQLite path through
-:func:`adapters.sqlite_store.resolve_db_path`, which honours
+:func:`backend.adapters.sqlite_store.resolve_db_path`, which honours
 ``CHABAGAN_DB_PATH`` first.  Point that variable at a temp file to isolate a
-test run (see :mod:`api.smoke_test`).
+test run (see :mod:`backend.api.smoke_test`).
 """
 
 from __future__ import annotations
@@ -42,12 +43,12 @@ from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from adapters.sqlite_store import SqliteStore
-from worker.runner import run_scenario
+from backend.adapters.sqlite_store import SqliteStore
+from backend.worker.runner import run_scenario
 
 _FIXTURES_DIR = _REPO_ROOT / "fixtures"
 _SCENARIO_IDS: tuple[str, ...] = tuple(

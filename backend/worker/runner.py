@@ -34,7 +34,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
@@ -477,7 +477,7 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
     store = None
     storage_error: str | None = None
     try:
-        from adapters.sqlite_store import SqliteStore
+        from backend.adapters.sqlite_store import SqliteStore
 
         store = SqliteStore(db_path)
         if service and field:
@@ -500,7 +500,7 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
         "log_lines": fixture.get("log_lines") if fixture else None,
         "config_revisions": fixture.get("config_revisions") if fixture else None,
     }
-    from adapters import summarize_incident
+    from backend.adapters import summarize_incident
 
     decision["ai_summary"] = summarize_incident(decision, raw_telemetry)
 

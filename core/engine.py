@@ -46,6 +46,21 @@ TOOL_ALLOWLIST = (
 _EVIDENCE_ID = re.compile(r"\b(?:MET|LOG|SPN|CFG|TRC|INC)-[A-Za-z0-9]+\b")
 
 
+def _with_object(cause: dict | None) -> dict | None:
+    """Attach the computed ``object`` label ``"{kind}/{name}"`` when both exist.
+
+    Purely data-derived (never a hard-coded name); this reconciles the cause
+    dict with the acceptance contract's ``attribution.object`` shape.
+    """
+    if (
+        isinstance(cause, dict)
+        and cause.get("object_kind")
+        and cause.get("object_name")
+    ):
+        return {**cause, "object": f"{cause['object_kind']}/{cause['object_name']}"}
+    return cause
+
+
 # ---------------------------------------------------------------------------
 # public API
 # ---------------------------------------------------------------------------
@@ -153,7 +168,7 @@ def _analyze_incident(
 
     # Step 2 - healthy (below the page threshold).
     if not health.page:
-        cause = attribute_root_cause(data, health)
+        cause = _with_object(attribute_root_cause(data, health))
         notes = explain_unattributed(data, health)
         if lat_degraded:
             return _result(
@@ -196,7 +211,7 @@ def _analyze_incident(
         )
 
     # Step 3 - paging: attribute, then guard.
-    cause = attribute_root_cause(data, health)
+    cause = _with_object(attribute_root_cause(data, health))
     if cause is None:
         gaps = _decline_gaps(data, health)
         return _result(

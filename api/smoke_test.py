@@ -15,6 +15,23 @@ real application with FastAPI's ``TestClient``:
 * ``DELETE /api/history`` (and that the server still works afterwards)
 * CORS preflight, so Person 4's React app can connect from any local port
 
+Code-freeze incident-plane checks (§12 / §9 / kill switch):
+
+* ``GET /incidents`` lists (and first-run demo-seeds) incidents
+* ``POST /incidents`` opens an incident (201)
+* unknown incident id -> 404 with the ``{"error","message","detail"}`` body
+* ``open_revert_pr`` without approval is held (409 ``approval_required``)
+* at autonomy L3 a safe idempotent action (``retry_with_backoff``) executes
+* a duplicate idempotency key replays: 200 + ``action_replayed`` and the
+  ``action_executed`` count does NOT grow (no double execution)
+* closing a non-VERIFYING incident is refused (409), closing a VERIFYING one
+  with a recorded verification resolves it (``recovery_verified`` +
+  ``incident_resolved`` events)
+* kill switch L0: every mutation refuses (409 naming the kill-switch guard)
+  while all GETs stay readable; autonomy is then restored
+* a dict ``root_cause`` round-trips through the store and ``/api/history``
+  (string/null rows keep their previous shape)
+
 Exit code is 0 only when every check passes.  A scenario without a fixture
 (``R`` today) or without request rows (the advanced ``I``-``Q`` counters) is
 *not* a failure: the runner must return a valid ``NO_DATA`` report instead of
@@ -87,6 +104,25 @@ class Checks:
         return False
 
 
+def _explained_agentic_replay(payload: Any) -> bool:
+    """True for a computed report that is an explained agentic fault replay.
+
+    The engine derives the agentic shape from the payload itself (a list of
+    faulty model outputs with no traffic data); the runner surfaces the same
+    signal as ``details.fixture_path`` under ``fixtures/agentic/``.  Such a
+    report legitimately carries SLI ``None`` - but only when its
+    ``safety_reason`` explains why, never as a silent pass.
+    """
+    if not isinstance(payload, dict):
+        return False
+    details = payload.get("details")
+    fixture_path = str((details or {}).get("fixture_path") or "")
+    if Path(fixture_path).parent.name.lower() != "agentic":
+        return False
+    safety_reason = payload.get("safety_reason")
+    return isinstance(safety_reason, str) and bool(safety_reason.strip())
+
+
 def _report_problems(payload: Any, scenario_id: str) -> list[str]:
     """Return every contract violation in one incident report (empty means valid)."""
     if not isinstance(payload, dict):
@@ -119,8 +155,16 @@ def _report_problems(payload: Any, scenario_id: str) -> list[str]:
             attribution.get("status") != "missing_evidence"
         ):
             problems.append("NO_DATA attribution must be missing_evidence")
-    elif not isinstance(sli.get("value"), (int, float)):
-        problems.append("computed scenario has no numeric SLI")
+    elif not isinstance(sli.get("value"), (int, float)) and not (
+        # A computed verdict without an SLI is legitimate ONLY for an
+        # explained agentic fault replay (see _explained_agentic_replay);
+        # never a silent pass, and never an exemption keyed off a scenario id.
+        _explained_agentic_replay(payload)
+    ):
+        problems.append(
+            "computed scenario has no numeric SLI "
+            "(and is not an explained agentic fault replay)"
+        )
 
     if not isinstance(payload["exclusions"], list):
         problems.append("exclusions is not a list")
@@ -230,9 +274,10 @@ def _run_all(client: Any, checks: Checks) -> list[dict[str, Any]]:
     checks.check(
         all(
             isinstance(payload["sli"].get("value"), (int, float))
+            or _explained_agentic_replay(payload)
             for payload in computed
         ),
-        "computed scenarios carry a numeric SLI",
+        "computed scenarios carry a numeric SLI or are explained agentic replays",
     )
     return results
 
@@ -326,6 +371,330 @@ def _check_cors(client: Any, checks: Checks) -> None:
     )
 
 
+# --------------------------------------------------------------------------- incident plane
+def _error_keys(payload: Any) -> set[str]:
+    """The §12 error keys present in a refusal body."""
+    return (
+        {"error", "message", "detail"} & set(payload)
+        if isinstance(payload, dict)
+        else set()
+    )
+
+
+def _count_events(client: Any, iid: str, event_type: str) -> int:
+    """Count one §9 event type in the incident's history."""
+    response = client.get(f"/incidents/{iid}/history")
+    if response.status_code != 200:
+        return -1
+    events = response.json()
+    return sum(1 for e in events if e.get("event_type") == event_type)
+
+
+def _check_incident_listing(client: Any, checks: Checks) -> Any:
+    """GET /incidents lists incidents (first-run demo seed) with full keys."""
+    response = client.get("/incidents")
+    checks.check(
+        response.status_code == 200,
+        "GET /incidents returns 200",
+        f"got {response.status_code}",
+    )
+    incidents = response.json() if response.status_code == 200 else []
+    checks.check(
+        isinstance(incidents, list) and bool(incidents),
+        "GET /incidents lists incidents (auto-seeded on a fresh DB)",
+        f"got {len(incidents) if isinstance(incidents, list) else 'non-list'}",
+    )
+    if incidents:
+        keys = {"id", "scenario_id", "status", "autonomy_level"}
+        checks.check(
+            keys <= set(incidents[0]),
+            "incident rows carry id/scenario_id/status/autonomy_level",
+            f"got {sorted(set(incidents[0]))}",
+        )
+    return incidents[0] if incidents else None
+
+
+def _check_incident_404(client: Any, checks: Checks) -> None:
+    """§12 step 2: an unknown incident id is a distinct 404, never substituted."""
+    response = client.post(
+        "/incidents/INC-SMOKE-DOES-NOT-EXIST/actions",
+        json={"action": "open_revert_pr", "idempotency_key": "smoke-unknown-id"},
+    )
+    checks.check(
+        response.status_code == 404,
+        "unknown incident id returns 404",
+        f"got {response.status_code}",
+    )
+    body = response.json() if response.status_code == 404 else {}
+    checks.check(
+        bool(_error_keys(body)),
+        "404 body uses the {error, message, detail} shape",
+        f"got {sorted(set(body))}",
+    )
+
+
+def _check_approval_held_vs_l3_executed(client: Any, checks: Checks, iid: str) -> None:
+    """open_revert_pr is held without approval; L3-safe actions execute at L3."""
+    held = client.post(
+        f"/incidents/{iid}/actions",
+        json={"action": "open_revert_pr", "idempotency_key": "smoke-held-l1"},
+    )
+    checks.check(
+        held.status_code == 409 and held.json().get("error") == "approval_required",
+        "open_revert_pr without approval is held (409 approval_required)",
+        f"got {held.status_code}: {held.text[:80]}",
+    )
+    checks.check(
+        bool(_error_keys(held.json())),
+        "approval refusal body is a distinct {error, message, detail} dict",
+        f"got {sorted(set(held.json()))}",
+    )
+    checks.check(
+        _count_events(client, iid, "approval_requested") >= 1
+        and _count_events(client, iid, "action_refused") >= 1,
+        "held action records approval_requested + action_refused events",
+    )
+
+    checks.check(
+        client.post("/api/autonomy", json={"level": "L3"}).json().get("level") == "L3",
+        "POST /api/autonomy raises the platform to L3",
+    )
+    executed = client.post(
+        f"/incidents/{iid}/actions",
+        json={"action": "retry_with_backoff", "idempotency_key": "smoke-l3-exec"},
+    )
+    checks.check(
+        executed.status_code == 200 and executed.json().get("status") == "executed",
+        "L3 safe idempotent action executes (retry_with_backoff)",
+        f"got {executed.status_code}: {executed.text[:80]}",
+    )
+    checks.check(
+        executed.json().get("incident_status") == "VERIFYING",
+        "executed remediation moves the incident to VERIFYING",
+        f"got {executed.json().get('incident_status')!r}",
+    )
+    checks.check(
+        client.post("/api/autonomy", json={"level": "L1"}).json().get("level") == "L1",
+        "autonomy restored to the L1 default",
+    )
+
+
+def _check_idempotent_replay(client: Any, checks: Checks, iid: str) -> None:
+    """Duplicate idempotency key: 200 + action_replayed, no double execution."""
+    payload = {"action": "retry_with_backoff", "idempotency_key": "smoke-l3-exec"}
+    baseline = _count_events(client, iid, "action_executed")
+    replay = client.post(f"/incidents/{iid}/actions", json=payload)
+    checks.check(
+        replay.status_code == 200,
+        "duplicate idempotency key replays with 200",
+        f"got {replay.status_code}: {replay.text[:80]}",
+    )
+    body = replay.json() if replay.status_code == 200 else {}
+    checks.check(
+        body.get("status") == "action_replayed"
+        and body.get("original", {}).get("status") == "executed",
+        "replay returns action_replayed with the ORIGINAL outcome",
+        f"got {body}",
+    )
+    after = _count_events(client, iid, "action_executed")
+    checks.check(
+        after == baseline,
+        "replay does NOT double-execute (action_executed count unchanged)",
+        f"action_executed {baseline} -> {after}",
+    )
+
+
+def _check_closure(client: Any, checks: Checks, verifying_iid: str) -> None:
+    """Invalid closure refused; human closure from VERIFYING resolves."""
+    fresh = client.post("/incidents", json={"scenario_id": "A"})
+    checks.check(
+        fresh.status_code == 201,
+        "POST /incidents creates a fresh incident (201)",
+        f"got {fresh.status_code}",
+    )
+    fresh_iid = fresh.json().get("id") if fresh.status_code == 201 else None
+    if fresh_iid:
+        refused = client.post(
+            f"/incidents/{fresh_iid}/close",
+            json={"note": "smoke: must be refused (not VERIFYING)"},
+        )
+        checks.check(
+            refused.status_code == 409,
+            "closing a DETECTED incident is refused (409)",
+            f"got {refused.status_code}: {refused.text[:80]}",
+        )
+        checks.check(
+            bool(_error_keys(refused.json())),
+            "closure refusal body is a distinct {error, message, detail} dict",
+            f"got {sorted(set(refused.json()))}",
+        )
+    closed = client.post(
+        f"/incidents/{verifying_iid}/close",
+        json={"verification": "error budget recovering; sre confirmed", "actor": "sre"},
+    )
+    checks.check(
+        closed.status_code == 200 and closed.json().get("status") == "resolved",
+        "human closure from VERIFYING with a verification resolves the incident",
+        f"got {closed.status_code}: {closed.text[:80]}",
+    )
+    checks.check(
+        _count_events(client, verifying_iid, "recovery_verified") == 1
+        and _count_events(client, verifying_iid, "incident_resolved") == 1,
+        "closure records recovery_verified + incident_resolved events",
+    )
+
+
+def _check_kill_switch(client: Any, checks: Checks, iid: str) -> None:
+    """L0 refuses every mutation while all GETs stay readable, then restores."""
+    engaged = client.post("/api/autonomy", json={"level": "L0"})
+    checks.check(
+        engaged.status_code == 200 and engaged.json().get("kill_switch") is True,
+        "POST /api/autonomy L0 engages the kill switch",
+        f"got {engaged.status_code}: {engaged.text[:80]}",
+    )
+    try:
+        create = client.post("/incidents", json={"scenario_id": "A"})
+        checks.check(
+            create.status_code == 409 and "kill" in create.text.lower(),
+            "incident creation refused at L0 (409 naming the kill switch)",
+            f"got {create.status_code}: {create.text[:80]}",
+        )
+        action = client.post(
+            f"/incidents/{iid}/actions",
+            json={"action": "retry_with_backoff", "idempotency_key": "smoke-at-l0"},
+        )
+        checks.check(
+            action.status_code == 409 and "kill" in action.text.lower(),
+            "actions refused at L0 (409 naming the kill switch)",
+            f"got {action.status_code}: {action.text[:80]}",
+        )
+        close = client.post(
+            f"/incidents/{iid}/close", json={"verification": "must be refused at L0"}
+        )
+        checks.check(
+            close.status_code == 409 and "kill" in close.text.lower(),
+            "closure refused at L0 (409 naming the kill switch)",
+            f"got {close.status_code}: {close.text[:80]}",
+        )
+        readable = [
+            ("GET /api/health", client.get("/api/health")),
+            ("GET /api/scenarios", client.get("/api/scenarios")),
+            ("GET /api/history", client.get("/api/history")),
+            ("GET /incidents", client.get("/incidents")),
+            ("GET /incidents/{iid}", client.get(f"/incidents/{iid}")),
+            ("GET /incidents/{iid}/history", client.get(f"/incidents/{iid}/history")),
+        ]
+        checks.check(
+            all(response.status_code == 200 for _, response in readable),
+            "platform stays fully readable while the agent is killed",
+            ", ".join(
+                f"{label}={response.status_code}" for label, response in readable
+            ),
+        )
+    finally:
+        restored = client.post("/api/autonomy", json={"level": "L1"})
+        checks.check(
+            restored.status_code == 200 and restored.json().get("level") == "L1",
+            "autonomy restored to L1 (the operator override always works)",
+            f"got {restored.status_code}",
+        )
+    after = client.post("/incidents", json={"scenario_id": "A"})
+    checks.check(
+        after.status_code == 201,
+        "mutations work again after restoring autonomy",
+        f"got {after.status_code}",
+    )
+
+
+def _check_root_cause_dicts(client: Any, checks: Checks) -> None:
+    """A structured (dict) root_cause survives the store and /api/history."""
+    report_response = client.post("/api/scenarios/A/run")
+    report = report_response.json() if report_response.status_code == 200 else {}
+    root_cause = report.get("root_cause")
+    if isinstance(root_cause, dict):
+        rows = client.get("/api/history", params={"limit": 500}).json()
+        row = next((r for r in rows if r.get("run_id") == report.get("run_id")), None)
+        checks.check(
+            row is not None and isinstance(row.get("root_cause"), dict),
+            "GET /api/history restores a dict root_cause (not a string)",
+            f"got {type(None if row is None else row.get('root_cause')).__name__}",
+        )
+    else:
+        print(
+            "NOTE scenario A produced a non-dict root_cause "
+            f"({type(root_cause).__name__}); the worker lane wires dict causes "
+            "separately - asserting the store round-trip directly instead"
+        )
+
+    from adapters.sqlite_store import SqliteStore
+
+    store = SqliteStore()
+    try:
+        run_id = store.save_run(
+            {
+                "scenario_id": "SMOKE-DICT",
+                "status": "ATTRIBUTED",
+                "slo_breached": True,
+                "root_cause": {
+                    "service": "ledger-service",
+                    "field": "trafficPolicy.connectionPool.tcp.maxConnections",
+                    "previous_value": "200",
+                    "current_value": "20",
+                    "commit_sha": "deadbeef",
+                    "committed_at": "2026-12-03T09:15:00Z",
+                },
+            }
+        )
+        row = next(r for r in store.list_runs(limit=500) if r.get("run_id") == run_id)
+        checks.check(
+            isinstance(row.get("root_cause"), dict)
+            and row["root_cause"].get("service") == "ledger-service",
+            "SqliteStore round-trips a dict root_cause losslessly",
+            f"got {type(row.get('root_cause')).__name__}",
+        )
+        store.save_run(
+            {
+                "scenario_id": "SMOKE-STR",
+                "status": "ATTRIBUTED",
+                "slo_breached": False,
+                "root_cause": "legacy descriptive string cause",
+            }
+        )
+        legacy = next(
+            r for r in store.list_runs(limit=500) if r.get("scenario_id") == "SMOKE-STR"
+        )
+        checks.check(
+            legacy.get("root_cause") == "legacy descriptive string cause",
+            "legacy string root_cause rows keep their exact shape",
+            f"got {legacy.get('root_cause')!r}",
+        )
+    finally:
+        store.close()
+
+
+def _check_incident_plane(client: Any, checks: Checks) -> None:
+    """Drive the §12 incident contract, idempotency, closure and kill switch."""
+    incident = _check_incident_listing(client, checks)
+    if incident is None:
+        checks.check(False, "incident plane needs a seeded incident to proceed")
+        return
+    iid = incident["id"]
+    _check_incident_404(client, checks)
+    created = client.post("/incidents", json={"scenario_id": "A"})
+    checks.check(
+        created.status_code == 201 and created.json().get("status") == "DETECTED",
+        "POST /incidents opens a DETECTED incident",
+        f"got {created.status_code}: {created.text[:80]}",
+    )
+    if created.status_code == 201:
+        iid = created.json()["id"]
+    _check_approval_held_vs_l3_executed(client, checks, iid)
+    _check_idempotent_replay(client, checks, iid)
+    _check_closure(client, checks, iid)
+    _check_kill_switch(client, checks, iid)
+    _check_root_cause_dicts(client, checks)
+
+
 def _print_summary(results: list[dict[str, Any]]) -> None:
     """Print one row per scenario so the run is easy to read in the demo."""
     print()
@@ -359,6 +728,7 @@ def _run_checks() -> int:
         results = _run_all(client, checks)
         _check_history(client, checks, len(results))
         _check_clear(client, checks, len(results))
+        _check_incident_plane(client, checks)
 
     _print_summary(results)
     print()
@@ -369,7 +739,7 @@ def _run_checks() -> int:
         return 1
     print(
         f"smoke-test: OK ({checks.passed} checks, "
-        f"{len(results)}/18 scenario reports, 5 endpoints)"
+        f"{len(results)}/18 scenario reports, 13 endpoints)"
     )
     return 0
 

@@ -12,6 +12,7 @@ const verdictCopy: Record<IncidentStatus, string> = {
   HOLD_FOR_HUMAN_APPROVAL: 'Automation is paused until an authorized human approves the next step.',
   ESCALATE_TO_HUMAN: 'Human incident response is required. Automated remediation must not proceed.',
   NEEDS_REVIEW: 'The evidence or proposed decision needs operator review before proceeding.',
+  NO_DATA: 'No usable fixture data was returned for this run, so no verdict could be computed. Treat every field below as an unknown state rather than a fabricated analysis.',
 };
 
 export function SafetyGateCard({ result }: SafetyGateCardProps) {

@@ -27,7 +27,7 @@ import json
 import math
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +57,7 @@ def to_bst(dt_utc: datetime) -> datetime:
     reversible-by-accident: the result always carries +06:00.
     """
     if dt_utc.tzinfo is None:
-        dt_utc = dt_utc.replace(tzinfo=UTC)
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
     return dt_utc.astimezone(BST)
 
 
@@ -197,7 +197,9 @@ def test_utc_to_bst_reference_conversion() -> None:
     bst_dt = to_bst(utc_dt)
     assert bst_dt == datetime.fromisoformat("2026-12-03T02:00:00+06:00")
     assert bst_dt.utcoffset() == timedelta(hours=6)
-    assert bst_dt.astimezone(UTC) == utc_dt, "conversion must be instant-preserving"
+    assert bst_dt.astimezone(timezone.utc) == utc_dt, (
+        "conversion must be instant-preserving"
+    )
 
 
 def test_naive_utc_timestamp_converts_unambiguously() -> None:
@@ -206,7 +208,7 @@ def test_naive_utc_timestamp_converts_unambiguously() -> None:
     naive = datetime(2026, 12, 2, 20, 0, 0)  # stored UTC, no tzinfo
     bst_dt = to_bst(naive)
     assert bst_dt == datetime.fromisoformat("2026-12-03T02:00:00+06:00")
-    assert bst_dt.astimezone(UTC) == naive.replace(tzinfo=UTC), (
+    assert bst_dt.astimezone(timezone.utc) == naive.replace(tzinfo=timezone.utc), (
         "a naive timestamp must be interpreted as UTC, never shifted backwards"
     )
 

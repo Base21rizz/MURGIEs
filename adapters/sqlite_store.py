@@ -38,14 +38,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 DEFAULT_DB_NAME = "chabagan_ops.db"
 """File name used by the documented default location ``/tmp/chabagan_ops.db``."""
@@ -111,7 +112,92 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         "CREATE INDEX IF NOT EXISTS idx_rollbacks_lookup"
         " ON rollbacks (service, field, executed_at_utc)"
     ),
+    # ------------------------------------------------------------------ incident plane
+    # (§9/§12): incidents, their §9 history events, executed/proposed actions
+    # with a UNIQUE idempotency key, response snapshots for replay, and the
+    # platform key/value state (autonomy level / kill switch).  The
+    # ``idempotency_keys`` definition is byte-identical to the one shipped in
+    # scripts/seed_reset.py so either creator yields the same table.
+    """
+    CREATE TABLE IF NOT EXISTS incidents (
+        id             TEXT PRIMARY KEY,
+        scenario_id    TEXT NOT NULL,
+        status         TEXT NOT NULL,
+        autonomy_level TEXT NOT NULL DEFAULT 'L1',
+        actor          TEXT,
+        note           TEXT,
+        verification   TEXT,
+        created_at_utc TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS incident_events (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_id    TEXT NOT NULL,
+        event_type     TEXT NOT NULL,
+        timestamp_utc  TEXT NOT NULL,
+        actor          TEXT,
+        role           TEXT,
+        entity_id      TEXT,
+        note           TEXT,
+        before_value   TEXT,
+        after_value    TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS actions (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_id     TEXT NOT NULL,
+        action          TEXT NOT NULL,
+        target          TEXT,
+        actor           TEXT,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        autonomy_level  TEXT,
+        status          TEXT NOT NULL,
+        note            TEXT,
+        created_at_utc  TEXT NOT NULL
+    )
+    """,
+    # Exactly the shape scripts/seed_reset.py creates (see its SCHEMA_STATEMENTS).
+    """
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+        key            TEXT PRIMARY KEY,
+        incident_id    TEXT,
+        action         TEXT,
+        result_json    TEXT,
+        created_at_utc TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS platform_state (
+        key            TEXT PRIMARY KEY,
+        value_json      TEXT NOT NULL,
+        updated_at_utc TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_incident_events ON incident_events (incident_id)",
+    "CREATE INDEX IF NOT EXISTS idx_incidents_created ON incidents (created_at_utc DESC)",
 )
+
+INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "incident_detected",
+        "indicator_computed",
+        "cause_attributed",
+        "cause_declined",
+        "severity_changed",
+        "plan_proposed",
+        "approval_requested",
+        "action_executed",
+        "action_replayed",
+        "action_refused",
+        "recovery_verified",
+        "incident_resolved",
+        "incident_escalated",
+    }
+)
+"""The 13 §9 history event types (stored UTC, displayed BST UTC+6)."""
 
 _RUN_COLUMNS: tuple[str, ...] = (
     "scenario_id",
@@ -168,7 +254,7 @@ _SELECT_ROLLBACK_SQL = (
 # ----------------------------------------------------------------------------------------------
 def _utc_now() -> datetime:
     """Current time as an aware UTC :class:`datetime`."""
-    return datetime.now(UTC)
+    return datetime.now(timezone.utc)
 
 
 def _to_utc_iso(value: datetime | str) -> str:
@@ -180,8 +266,8 @@ def _to_utc_iso(value: datetime | str) -> str:
     if isinstance(value, str):
         value = datetime.fromisoformat(value)
     if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).isoformat(timespec="microseconds")
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _as_text(value: Any) -> str | None:
@@ -230,6 +316,30 @@ def _dumps_json(value: Any) -> str | None:
         return json.dumps(value, ensure_ascii=False, default=str)
     except (TypeError, ValueError):  # e.g. circular reference
         return json.dumps({"_unserialisable": type(value).__name__})
+
+
+def _decode_root_cause(raw: str | None) -> Any:
+    """Restore a structured ``root_cause`` (dict) from its stored JSON text.
+
+    The worker persists engine dict causes as JSON so no field is lost.  On
+    decode, ``json.loads`` results that are dicts are restored losslessly;
+    anything else (legacy descriptive strings, unparsable text, NULL) keeps
+    the previous behaviour verbatim.
+    """
+    if raw is None or not isinstance(raw, str):
+        return raw
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        return raw
+    return decoded if isinstance(decoded, dict) else raw
+
+
+def _encode_root_cause(value: Any) -> str | None:
+    """Persist ``root_cause`` losslessly: dicts as JSON text, strings as-is."""
+    if isinstance(value, Mapping):
+        return _dumps_json(dict(value))
+    return _as_text(value)
 
 
 def _loads_details(raw: str | None) -> dict[str, Any]:
@@ -465,7 +575,7 @@ class SqliteStore:
                 self._memory_conn.close()
                 self._memory_conn = None
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> SqliteStore:
         self.initialize()
         return self
 
@@ -516,7 +626,7 @@ class SqliteStore:
             status,
             _as_float(result.get("real_customer_sli")),
             int(bool(result.get("slo_breached"))),
-            _as_text(result.get("root_cause")),
+            _encode_root_cause(result.get("root_cause")),
             _as_text(result.get("safety_reason")),
             _as_text(result.get("ai_summary")),
             service_value,
@@ -675,6 +785,388 @@ class SqliteStore:
         """Whether this exact (``service``, ``field``) was executed or failed recently."""
         return bool(self.recent_rollbacks(service, field, within=within))
 
+    # ------------------------------------------------------------------ incidents (§9/§12)
+    def create_incident(
+        self,
+        *,
+        scenario_id: str,
+        status: str = "DETECTED",
+        autonomy_level: str = "L1",
+        actor: str = "platform",
+        note: str = "",
+        incident_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create one incident row and return its decoded dict.
+
+        The id is generated as ``INC-######`` (next numeric suffix) unless
+        ``incident_id`` is supplied; a duplicate id raises :class:`ValueError`.
+        """
+        scenario_key = _require_key("scenario_id", scenario_id)
+        status_key = _require_key("status", status)
+        now = _to_utc_iso(_utc_now())
+        with self._write_transaction() as conn:
+            resolved_id = _as_text(incident_id)
+            if resolved_id is None:
+                rows = conn.execute("SELECT id FROM incidents").fetchall()
+                highest = 0
+                for row in rows:
+                    match = re.match(r"^INC-(\d+)$", str(row["id"]))
+                    if match is not None:
+                        highest = max(highest, int(match.group(1)))
+                resolved_id = f"INC-{highest + 1:06d}"
+            try:
+                conn.execute(
+                    _insert_sql(
+                        "incidents",
+                        (
+                            "id",
+                            "scenario_id",
+                            "status",
+                            "autonomy_level",
+                            "actor",
+                            "note",
+                            "verification",
+                            "created_at_utc",
+                            "updated_at_utc",
+                        ),
+                    ),
+                    (
+                        resolved_id,
+                        scenario_key,
+                        status_key,
+                        _as_text(autonomy_level) or "L1",
+                        _as_text(actor) or "platform",
+                        _as_text(note) or "",
+                        None,
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"incident id already exists: {resolved_id}") from exc
+        incident = self.get_incident(resolved_id)
+        assert incident is not None  # the row was just written in this transaction
+        return incident
+
+    def get_incident(self, incident_id: str) -> dict[str, Any] | None:
+        """Return one incident dict, or ``None`` when the id is unknown (404)."""
+        key = _as_text(incident_id)
+        if key is None:
+            return None
+        with self._connect() as conn:
+            self._ensure_schema(conn)
+            row = conn.execute(
+                "SELECT * FROM incidents WHERE id = ?", (key,)
+            ).fetchone()
+        return None if row is None else _decode_incident(row)
+
+    def list_incidents(self) -> list[dict[str, Any]]:
+        """Return every incident, newest first."""
+        with self._connect() as conn:
+            self._ensure_schema(conn)
+            rows = conn.execute(
+                "SELECT * FROM incidents ORDER BY created_at_utc DESC, id DESC"
+            ).fetchall()
+        return [_decode_incident(row) for row in rows]
+
+    def update_incident_status(
+        self,
+        incident_id: str,
+        status: str,
+        *,
+        verification: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Set the lifecycle ``status`` (and optionally the verification record).
+
+        Returns the updated incident dict, or ``None`` when the id is unknown.
+        """
+        key = _as_text(incident_id)
+        status_key = _require_key("status", status)
+        now = _to_utc_iso(_utc_now())
+        with self._write_transaction() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM incidents WHERE id = ?", (key,)
+            ).fetchone()
+            if exists is None:
+                return None
+            if verification is None:
+                conn.execute(
+                    "UPDATE incidents SET status = ?, updated_at_utc = ? WHERE id = ?",
+                    (status_key, now, key),
+                )
+            else:
+                conn.execute(
+                    "UPDATE incidents SET status = ?, verification = ?,"
+                    " updated_at_utc = ? WHERE id = ?",
+                    (status_key, _as_text(verification) or "", now, key),
+                )
+        return self.get_incident(key)
+
+    def record_event(
+        self,
+        incident_id: str,
+        event_type: str,
+        *,
+        actor: str = "platform",
+        role: str = "operator",
+        entity_id: str | None = None,
+        note: str | None = None,
+        before_value: str | None = None,
+        after_value: str | None = None,
+    ) -> int:
+        """Append one §9 history event and return its row id.
+
+        ``event_type`` must be one of :data:`INCIDENT_EVENT_TYPES`; anything
+        else raises :class:`ValueError` (the §9 list is closed).
+        """
+        key = _as_text(incident_id)
+        if key is None:
+            raise ValueError("incident_id must be a non-empty string")
+        text = _as_text(event_type)
+        if text is None or text.strip().lower() not in INCIDENT_EVENT_TYPES:
+            raise ValueError(
+                f"event_type must be one of the 13 §9 types; got {event_type!r}"
+            )
+        with self._write_transaction() as conn:
+            return int(
+                conn.execute(
+                    _insert_sql(
+                        "incident_events",
+                        (
+                            "incident_id",
+                            "event_type",
+                            "timestamp_utc",
+                            "actor",
+                            "role",
+                            "entity_id",
+                            "note",
+                            "before_value",
+                            "after_value",
+                        ),
+                    ),
+                    (
+                        key,
+                        text.strip().lower(),
+                        _to_utc_iso(_utc_now()),
+                        _as_text(actor) or "platform",
+                        _as_text(role) or "operator",
+                        _as_text(entity_id),
+                        _as_text(note),
+                        _as_text(before_value),
+                        _as_text(after_value),
+                    ),
+                ).lastrowid
+            )
+
+    def list_incident_events(self, incident_id: str) -> list[dict[str, Any]]:
+        """Return the incident's §9 events, oldest first (replay order)."""
+        key = _as_text(incident_id)
+        if key is None:
+            return []
+        with self._connect() as conn:
+            self._ensure_schema(conn)
+            rows = conn.execute(
+                "SELECT * FROM incident_events WHERE incident_id = ? ORDER BY id ASC",
+                (key,),
+            ).fetchall()
+        return [_decode_incident_event(row) for row in rows]
+
+    def append_action(
+        self,
+        *,
+        incident_id: str,
+        action: str,
+        idempotency_key: str,
+        autonomy_level: str = "L1",
+        status: str = "executed",
+        actor: str = "operator",
+        target: str | None = None,
+        note: str | None = None,
+        result: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Record one action AND its idempotency snapshot in a single transaction.
+
+        The snapshot (``result_json``) is whatever outcome the caller wants a
+        duplicate request to replay - an executed result or a refusal.  A
+        duplicate ``idempotency_key`` raises :class:`ValueError` (callers should
+        check :meth:`find_action_by_idempotency_key` first).
+        """
+        incident_key = _require_key("incident_id", incident_id)
+        action_key = _require_key("action", action)
+        idem_key = _require_key("idempotency_key", idempotency_key)
+        now = _to_utc_iso(_utc_now())
+        with self._write_transaction() as conn:
+            try:
+                conn.execute(
+                    _insert_sql(
+                        "actions",
+                        (
+                            "incident_id",
+                            "action",
+                            "target",
+                            "actor",
+                            "idempotency_key",
+                            "autonomy_level",
+                            "status",
+                            "note",
+                            "created_at_utc",
+                        ),
+                    ),
+                    (
+                        incident_key,
+                        action_key,
+                        _as_text(target),
+                        _as_text(actor) or "operator",
+                        idem_key,
+                        _as_text(autonomy_level) or "L1",
+                        _require_key("status", status),
+                        _as_text(note),
+                        now,
+                    ),
+                )
+                conn.execute(
+                    _insert_sql(
+                        "idempotency_keys",
+                        (
+                            "key",
+                            "incident_id",
+                            "action",
+                            "result_json",
+                            "created_at_utc",
+                        ),
+                    ),
+                    (
+                        idem_key,
+                        incident_key,
+                        action_key,
+                        _dumps_json(dict(result) if result is not None else None),
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(
+                    f"idempotency_key already recorded: {idem_key}"
+                ) from exc
+        action = self.find_action_by_idempotency_key(idem_key)
+        assert action is not None  # the row pair was just written atomically
+        return action
+
+    def find_action_by_idempotency_key(self, key: str) -> dict[str, Any] | None:
+        """Return the ORIGINAL action + outcome snapshot for a replay, or None."""
+        idem_key = _as_text(key)
+        if idem_key is None:
+            return None
+        with self._connect() as conn:
+            self._ensure_schema(conn)
+            row = conn.execute(
+                "SELECT * FROM idempotency_keys WHERE key = ?", (idem_key,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "key": row["key"],
+            "incident_id": row["incident_id"],
+            "action": row["action"],
+            "result": _loads_details(row["result_json"]),
+            "created_at_utc": row["created_at_utc"],
+        }
+
+    def close_incident(
+        self,
+        incident_id: str,
+        *,
+        verification: str,
+        actor: str = "sre",
+        role: str = "operator",
+        note: str = "",
+    ) -> dict[str, Any] | None:
+        """Human closure: VERIFYING -> RESOLVED with recovery_verified and
+        incident_resolved events, all in one transaction.
+
+        Returns the updated incident dict, or ``None`` when the id is unknown.
+        Preconditions (VERIFYING state, recorded verification, human actor) are
+        enforced by the API layer (§12); this method performs the write.
+        """
+        key = _as_text(incident_id)
+        verification_text = _require_key("verification", verification)
+        now = _to_utc_iso(_utc_now())
+        with self._write_transaction() as conn:
+            row = conn.execute(
+                "SELECT status FROM incidents WHERE id = ?", (key,)
+            ).fetchone()
+            if row is None:
+                return None
+            before = str(row["status"])
+            conn.execute(
+                "UPDATE incidents SET status = 'RESOLVED', verification = ?,"
+                " updated_at_utc = ? WHERE id = ?",
+                (verification_text, now, key),
+            )
+            for event_type, event_note in (
+                ("recovery_verified", verification_text),
+                ("incident_resolved", _as_text(note) or "closed by a human operator"),
+            ):
+                conn.execute(
+                    _insert_sql(
+                        "incident_events",
+                        (
+                            "incident_id",
+                            "event_type",
+                            "timestamp_utc",
+                            "actor",
+                            "role",
+                            "entity_id",
+                            "note",
+                            "before_value",
+                            "after_value",
+                        ),
+                    ),
+                    (
+                        key,
+                        event_type,
+                        now,
+                        _as_text(actor) or "sre",
+                        _as_text(role) or "operator",
+                        key,
+                        event_note,
+                        before,
+                        "RESOLVED",
+                    ),
+                )
+        return self.get_incident(key)
+
+    # ------------------------------------------------------------------ platform state
+    def get_platform_state(self, key: str, default: Any = None) -> Any:
+        """Read one platform key (JSON decoded); ``default`` when absent."""
+        state_key = _require_key("key", key)
+        with self._connect() as conn:
+            self._ensure_schema(conn)
+            row = conn.execute(
+                "SELECT value_json FROM platform_state WHERE key = ?", (state_key,)
+            ).fetchone()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value_json"])
+        except ValueError:  # pragma: no cover - values are always written as JSON
+            return default
+
+    def set_platform_state(self, key: str, value: Any) -> None:
+        """Write one platform key (JSON encoded) - e.g. the autonomy level."""
+        state_key = _require_key("key", key)
+        with self._write_transaction() as conn:
+            conn.execute(
+                "INSERT INTO platform_state (key, value_json, updated_at_utc)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,"
+                " updated_at_utc = excluded.updated_at_utc",
+                (
+                    state_key,
+                    _dumps_json(value) or "null",
+                    _to_utc_iso(_utc_now()),
+                ),
+            )
+
     def reset(self) -> None:
         """Delete every run and rollback row (for demos and tests) and restart id numbering."""
         with self._write_transaction() as conn:
@@ -739,7 +1231,7 @@ def _decode_run(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "real_customer_sli": row["real_customer_sli"],
         "slo_breached": bool(row["slo_breached"]),
-        "root_cause": row["root_cause"],
+        "root_cause": _decode_root_cause(row["root_cause"]),
         "safety_reason": row["safety_reason"],
         "ai_summary": row["ai_summary"],
         "service": row["service"],
@@ -752,6 +1244,37 @@ def _decode_rollback(row: sqlite3.Row) -> dict[str, Any]:
     """Turn a ``rollbacks`` row into the public dict shape."""
     decoded = {column: row[column] for column in _ROLLBACK_COLUMNS}
     return {"rollback_id": int(row["rollback_id"]), **decoded}
+
+
+def _decode_incident(row: sqlite3.Row) -> dict[str, Any]:
+    """Turn an ``incidents`` row into the public dict shape."""
+    return {
+        "id": row["id"],
+        "scenario_id": row["scenario_id"],
+        "status": row["status"],
+        "autonomy_level": row["autonomy_level"],
+        "actor": row["actor"],
+        "note": row["note"],
+        "verification": row["verification"],
+        "created_at_utc": row["created_at_utc"],
+        "updated_at_utc": row["updated_at_utc"],
+    }
+
+
+def _decode_incident_event(row: sqlite3.Row) -> dict[str, Any]:
+    """Turn an ``incident_events`` row into the §9 history shape."""
+    return {
+        "id": int(row["id"]),
+        "incident_id": row["incident_id"],
+        "event_type": row["event_type"],
+        "timestamp_utc": row["timestamp_utc"],
+        "actor": row["actor"],
+        "role": row["role"],
+        "entity_id": row["entity_id"],
+        "note": row["note"],
+        "before_value": row["before_value"],
+        "after_value": row["after_value"],
+    }
 
 
 def _self_demo() -> None:

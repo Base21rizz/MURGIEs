@@ -168,12 +168,40 @@ def compute_stats(fixture: Mapping[str, Any]) -> dict[str, Any]:
     total = errors = 0
     stable_total = stable_errors = 0
     canary_total = canary_errors = 0
+    kept_total = kept_errors = attempt_total = attempt_errors = 0
+    excluded: dict[str, int] = {
+        "canary-route": 0,
+        "mesh-local-rate-limit": 0,
+        "retried-attempt": 0,
+    }
     for row in rows:
-        attempt = _cell(row, index, "attempt_number", 1)
-        if attempt is not None and str(attempt).strip() not in {"1", "1.0"}:
-            continue
         failed = str(_cell(row, index, "outcome", "")).strip().lower() == "error"
         is_canary = _as_bool(_cell(row, index, "is_canary", False))
+        mesh_rejected = _as_bool(_cell(row, index, "mesh_rejected", False))
+        attempt = _cell(row, index, "attempt_number", 1)
+        retried = attempt is not None and str(attempt).strip() not in {"1", "1.0"}
+
+        # Attempt basis (all attempts of non-canary, non-mesh requests) for
+        # the retry-amplification view.
+        if not is_canary and not mesh_rejected:
+            attempt_total += 1
+            attempt_errors += int(failed)
+
+        # Same rule order as core/health_check.EDGE_EXCLUSIONS: a row removed
+        # by any rule is NOT part of the user-visible SLI, but every rule
+        # keeps its count so the UI can show what was excluded and why.
+        if is_canary:
+            excluded["canary-route"] += 1
+        elif mesh_rejected:
+            excluded["mesh-local-rate-limit"] += 1
+        elif retried:
+            excluded["retried-attempt"] += 1
+        else:
+            kept_total += 1
+            kept_errors += int(failed)
+
+        if retried:
+            continue  # first-attempt (logical request) totals below
         total += 1
         errors += int(failed)
         if is_canary:
@@ -212,6 +240,14 @@ def compute_stats(fixture: Mapping[str, Any]) -> dict[str, Any]:
         "canary_errors": canary_errors,
         "canary_health": canary_health,
         "low_traffic": total < LOW_TRAFFIC_MIN_ATTEMPTS,
+        # Kept (user-visible) basis after the engine's exclusion rules, plus
+        # per-rule counts and the all-rows attempt basis, so the API contract
+        # can describe exactly which traffic the SLI excluded.
+        "kept_total": kept_total,
+        "kept_errors": kept_errors,
+        "excluded": excluded,
+        "attempt_total": attempt_total,
+        "attempt_errors": attempt_errors,
     }
 
 
@@ -296,6 +332,11 @@ def _base_decision(
             "attempts": stats["attempts"],
             "errors": stats["errors"],
             "canary_health": stats.get("canary_health"),
+            "kept_total": stats.get("kept_total"),
+            "kept_errors": stats.get("kept_errors"),
+            "excluded": stats.get("excluded"),
+            "attempt_total": stats.get("attempt_total"),
+            "attempt_errors": stats.get("attempt_errors"),
             "low_traffic": stats["low_traffic"],
             "autonomy_level": AUTONOMY_LEVEL,
         },

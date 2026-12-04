@@ -429,6 +429,73 @@ function normalizeRootCause(value: unknown): RootCause | null {
   };
 }
 
+function numberAt(record: Record<string, unknown> | undefined, key: string): number | null {
+  if (record === undefined) return null;
+  const value = record[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Synthesize the UI's `evidence` view-model from the real backend payload.
+ * The cards (exclusions breakdown, guardrail badges, SLO telemetry) were first
+ * built around the bundled demo shape; live runs carry the same facts under
+ * `details`, `sli` and `exclusions`. Every number below is copied or summed
+ * from fields the runner actually computed - nothing is invented, and anything
+ * the backend did not compute stays absent so the cards keep their honest
+ * "Not provided" state.
+ */
+function buildLiveEvidence(
+  details: Record<string, unknown> | undefined,
+  sli: Record<string, unknown> | undefined,
+  exclusions: unknown[],
+): Record<string, unknown> | undefined {
+  const keptTotal = numberAt(sli, 'kept_attempts') ?? numberAt(details, 'kept_total');
+  const keptErrors = numberAt(sli, 'kept_errors') ?? numberAt(details, 'kept_errors');
+  const canaryAttempts = numberAt(isRecord(details?.canary_health) ? details.canary_health : undefined, 'attempts');
+  const canaryRate = numberAt(isRecord(details?.canary_health) ? details.canary_health : undefined, 'error_rate');
+  const canaryErrors = canaryAttempts !== null && canaryRate !== null
+    ? Math.round(canaryAttempts * canaryRate)
+    : null;
+  if (
+    keptTotal === null && keptErrors === null && canaryAttempts === null
+    && details === undefined && exclusions.length === 0
+  ) {
+    return undefined;
+  }
+
+  const evidence: Record<string, unknown> = {};
+
+  // Kept (user-visible) basis: exactly what the real-customer SLI measured.
+  if (keptTotal !== null || keptErrors !== null) {
+    evidence.stable = { total: keptTotal, errors: keptErrors };
+    evidence.included_requests = keptTotal;
+    evidence.real_customer_errors = keptErrors;
+    evidence.logical_requests = keptTotal;
+  }
+
+  // Canary traffic, reported separately from the stable measurement.
+  if (canaryAttempts !== null || canaryErrors !== null) {
+    evidence.canary = { failed_requests: canaryErrors, attempts: canaryAttempts };
+  }
+
+  // Mesh shedding and retry amplification, from the runner's exclusion rows.
+  for (const entry of exclusions) {
+    if (!isRecord(entry)) continue;
+    if (entry.rule === 'mesh_rate_limit' && typeof entry.excluded_attempts === 'number') {
+      evidence.mesh_rejected_excluded = entry.excluded_attempts;
+    }
+  }
+
+  // Raw attempt basis for the retry row (kept requests plus their retries).
+  const attemptTotal = numberAt(details, 'attempt_total');
+  const attemptErrors = numberAt(details, 'attempt_errors');
+  if (attemptTotal !== null || attemptErrors !== null) {
+    evidence.attempts = { total: attemptTotal, failed: attemptErrors };
+  }
+
+  return evidence;
+}
+
 function normalizeIncident(value: unknown): IncidentResult {
   if (!isRecord(value) || typeof value.scenario_id !== 'string' || !value.scenario_id) {
     throw new TypeError('Scenario run response is missing scenario_id');
@@ -462,6 +529,11 @@ function normalizeIncident(value: unknown): IncidentResult {
     details: isRecord(value.details) ? value.details : undefined,
     sli,
     exclusions: exclusions.length > 0 ? exclusions : undefined,
+    evidence: buildLiveEvidence(
+      isRecord(value.details) ? value.details : undefined,
+      sli,
+      exclusions,
+    ),
     attribution: isRecord(value.attribution) ? value.attribution : undefined,
     safety_refusals: Array.isArray(value.safety_refusals) ? value.safety_refusals : undefined,
     history: Array.isArray(value.history) ? value.history : undefined,
@@ -505,6 +577,14 @@ function normalizeHistoryEntry(value: unknown): HistoryEntry {
     ai_summary: typeof value.ai_summary === 'string' ? value.ai_summary : '',
     run_id: typeof value.run_id === 'number' ? value.run_id : undefined,
     details: isRecord(value.details) ? value.details : undefined,
+    // The history API returns rows (not run payloads): the exclusion facts the
+    // cards need live inside `details`, so the evidence view-model is rebuilt
+    // from there rather than dropped.
+    evidence: buildLiveEvidence(
+      isRecord(value.details) ? value.details : undefined,
+      undefined,
+      [],
+    ),
     run_at: value.created_at_utc,
   };
 }

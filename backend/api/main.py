@@ -188,27 +188,59 @@ def _sli_block(report: Mapping[str, Any], details: Mapping[str, Any]) -> dict[st
         "scope": details.get("sli_scope"),
         "attempts": details.get("attempts"),
         "errors": details.get("errors"),
+        # Kept (user-visible) basis after the exclusion rules, so the payload
+        # never makes the raw totals look like customer failures.
+        "kept_attempts": details.get("kept_total"),
+        "kept_errors": details.get("kept_errors"),
         "low_traffic": bool(details.get("low_traffic")),
         "breached": bool(report.get("slo_breached")),
         "window": details.get("window"),
     }
 
 
+_EXCLUSION_REASONS: tuple[tuple[str, str, str], ...] = (
+    (
+        "canary-route",
+        "canary_traffic",
+        (
+            "canary traffic is reported separately; a failing canary must not "
+            "hide a healthy stable SLI"
+        ),
+    ),
+    (
+        "mesh-local-rate-limit",
+        "mesh_rate_limit",
+        (
+            "mesh-local rate-limiter rejections are infrastructure shedding, "
+            "not customer failures; the shed rate is reported separately"
+        ),
+    ),
+    (
+        "retried-attempt",
+        "retry_attempts",
+        (
+            "retry attempts are excluded; the real-customer SLI uses logical "
+            "(first-attempt) requests so retry amplification cannot hide failures"
+        ),
+    ),
+)
+
+
 def _exclusions_block(details: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Describe traffic the SLI deliberately excluded, from computed data only."""
-    canary = details.get("canary_health")
-    if details.get("sli_scope") != "stable" or not isinstance(canary, Mapping):
+    """Describe traffic the SLI deliberately excluded, from computed data only.
+
+    Driven by the runner's per-rule exclusion counts (the same rules as the
+    engine), so the UI can break down exactly what was removed and why.
+    """
+    excluded = details.get("excluded")
+    if not isinstance(excluded, Mapping):
         return []
-    return [
-        {
-            "rule": "canary_traffic",
-            "excluded_attempts": canary.get("attempts"),
-            "reason": (
-                "canary traffic is reported separately; a failing canary must "
-                "not hide a healthy stable SLI"
-            ),
-        }
-    ]
+    blocks: list[dict[str, Any]] = []
+    for source_rule, rule, reason in _EXCLUSION_REASONS:
+        count = excluded.get(source_rule)
+        if isinstance(count, int) and count > 0:
+            blocks.append({"rule": rule, "excluded_attempts": count, "reason": reason})
+    return blocks
 
 
 def _attribution_block(

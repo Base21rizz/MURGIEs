@@ -2,22 +2,28 @@
 
 Design
 ------
-* **Standard library only** -- :mod:`json`, :mod:`os` and :mod:`urllib.request`.
+* **Standard library only** -- :mod:`json`, :mod:`os`, :mod:`pathlib` and
+  :mod:`urllib.request`.
 * **The verified decision always wins** -- the reported status is prefixed
   deterministically, and model sentences that claim a terminal outcome the
   decision does not have (``resolved``, ``closed``, ...) are dropped.
 * **Untrusted data is fenced** -- raw telemetry is JSON-serialised, HTML-escaped
   and wrapped in ``<untrusted_telemetry_data>`` tags, so a log line or commit
   message cannot close the fence or smuggle instructions past the system prompt.
-* **Never blocks an incident offline** -- a missing ``LLM_API_KEY``, a timeout
-  (8 seconds) or any HTTP/JSON failure falls back to a 2-3 sentence summary
-  built only from verified ``decision`` fields.
+* **Never blocks an incident offline** -- no provider key, a timeout (8 seconds)
+  or any HTTP/JSON failure falls back to a 2-3 sentence summary built only from
+  verified ``decision`` fields.
 
 Environment
 -----------
-``LLM_API_KEY``   API key; when absent the summariser stays fully offline.
-``LLM_BASE_URL``  OpenAI-compatible base URL (default ``https://api.openai.com``).
-``LLM_MODEL``     Chat model name (default ``gpt-4o-mini``).
+``GEMINI_API_KEY``  Google Gemini key (primary; model ``gemini-2.5-flash``).
+``GROQ_API_KEY``    Groq key (fallback; model ``openai/gpt-oss-20b``).
+``LLM_API_KEY``     Generic key (Gemini defaults) when no provider key is set.
+``LLM_BASE_URL``    OpenAI-compatible base URL; overrides the provider default.
+``LLM_MODEL``       Chat model name; overrides the provider default.
+
+The repository-root ``.env`` file is loaded with the standard library only and
+never overwrites variables already present in the process environment.
 """
 
 from __future__ import annotations
@@ -28,10 +34,20 @@ import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-DEFAULT_BASE_URL = "https://api.openai.com"
-DEFAULT_MODEL = "gpt-4o-mini"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_MODEL = "gemini-2.5-flash"
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+GROQ_MODEL = "openai/gpt-oss-20b"
+
+DEFAULT_BASE_URL = GEMINI_BASE_URL
+DEFAULT_MODEL = GEMINI_MODEL
+
+DOTENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+DOTENV_KEYS = ("GEMINI_API_KEY", "GROQ_API_KEY", "LLM_API_KEY")
+
 REQUEST_TIMEOUT_SECONDS = 8.0
 DEFAULT_MAX_TOKENS = 220
 MAX_UNTRUSTED_CHARS = 4000
@@ -68,6 +84,48 @@ _TERMINAL_CLAIMS = ("resolved", "closed", "mitigated", "fixed", "healthy")
 _TERMINAL_STATUSES = frozenset({"resolved", "closed"})
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
+    """Parse one ``KEY=VALUE`` line, stripping whitespace and surrounding quotes."""
+    text = line.strip()
+    if not text or text.startswith("#"):
+        return None
+    if text.startswith("export "):
+        text = text[len("export ") :].strip()
+    key, separator, value = text.partition("=")
+    if not separator:
+        return None
+    key = key.strip()
+    if not key or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        return None
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        value = value[1:-1]
+    return key, value
+
+
+def _load_dotenv() -> None:
+    """Load the repository-root ``.env`` without overwriting real env variables.
+
+    Runs once at import time.  Missing/unreadable files are ignored, and only
+    keys that are not already present in :data:`os.environ` are added.
+    """
+    if all(key in os.environ for key in DOTENV_KEYS):
+        return
+    try:
+        text = DOTENV_PATH.read_text(encoding="utf-8-sig")
+    except OSError:
+        return
+    for line in text.splitlines():
+        parsed = _parse_dotenv_line(line)
+        if parsed is None:
+            continue
+        key, value = parsed
+        os.environ.setdefault(key, value)
+
+
+_load_dotenv()
 
 
 def _one_line(value: Any, limit: int = MAX_FIELD_CHARS) -> str:
@@ -181,13 +239,55 @@ def _build_messages(
     ]
 
 
+def _provider_config() -> tuple[str, str, str] | None:
+    """Return ``(api_key, base_url, model)`` for the first configured provider.
+
+    Priority is ``GEMINI_API_KEY`` -> ``GROQ_API_KEY`` -> generic ``LLM_API_KEY``
+    (which uses the Gemini defaults).  ``LLM_BASE_URL`` and ``LLM_MODEL`` always
+    override the selected provider's defaults.  Returns ``None`` when no key is
+    configured, which means the caller must stay offline.
+    """
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    llm_key = os.environ.get("LLM_API_KEY", "").strip()
+
+    if gemini_key:
+        api_key, base_url, model = gemini_key, GEMINI_BASE_URL, GEMINI_MODEL
+    elif groq_key:
+        api_key, base_url, model = groq_key, GROQ_BASE_URL, GROQ_MODEL
+    elif llm_key:
+        api_key, base_url, model = llm_key, GEMINI_BASE_URL, GEMINI_MODEL
+    else:
+        return None
+
+    base_url = os.environ.get("LLM_BASE_URL", "").strip() or base_url
+    model = os.environ.get("LLM_MODEL", "").strip() or model
+    return api_key, base_url, model
+
+
+def _provider_name() -> str:
+    """Return a short, key-free provider label for the self-test banner."""
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        return "gemini"
+    if os.environ.get("GROQ_API_KEY", "").strip():
+        return "groq"
+    if os.environ.get("LLM_API_KEY", "").strip():
+        return "gemini (generic LLM_API_KEY)"
+    return "offline"
+
+
 def _chat_endpoint(base_url: str) -> str:
-    """Normalise ``LLM_BASE_URL`` to a ``/v1/chat/completions`` endpoint."""
-    base = (base_url or DEFAULT_BASE_URL).strip() or DEFAULT_BASE_URL
+    """Normalise a provider base URL to its ``/chat/completions`` endpoint.
+
+    Handles all three supported shapes: Gemini's ``.../v1beta/openai``, Groq's
+    ``.../openai/v1`` and a bare host such as ``https://api.openai.com``.
+    """
+    base = (base_url or DEFAULT_BASE_URL).strip().rstrip("/")
     if base.endswith("/chat/completions"):
         return base
-    base = base.removesuffix("/v1")
-    return base.rstrip("/") + "/v1/chat/completions"
+    if base.endswith(("/openai", "/v1")):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
 
 
 def _call_llm(
@@ -253,17 +353,16 @@ def summarize_incident(decision: dict, raw_telemetry: dict | None = None) -> str
             untrusted data and fenced before being shown to the model.
 
     Returns:
-        A 2-3 sentence plain-English summary. When ``LLM_API_KEY`` is unset or the
-        request fails, this is the deterministic offline "Sardar Summary".
+        A 2-3 sentence plain-English summary. When no provider key is configured
+        or the request fails, this is the deterministic offline "Sardar Summary".
     """
     try:
         verified: Mapping[str, Any] = decision if isinstance(decision, Mapping) else {}
-        api_key = os.environ.get("LLM_API_KEY", "").strip()
-        if not api_key:
+        provider = _provider_config()
+        if provider is None:
             return _offline_summary(verified)
 
-        base_url = os.environ.get("LLM_BASE_URL", DEFAULT_BASE_URL)
-        model = os.environ.get("LLM_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+        api_key, base_url, model = provider
         messages = _build_messages(verified, raw_telemetry if raw_telemetry else {})
         raw_summary = _call_llm(
             messages, api_key=api_key, base_url=base_url, model=model
@@ -279,6 +378,87 @@ def summarize_incident(decision: dict, raw_telemetry: dict | None = None) -> str
         TypeError,
     ):
         return _offline_summary(decision if isinstance(decision, Mapping) else {})
+
+
+def _provider_checks() -> list[tuple[str, bool]]:
+    """Assert provider priority, overrides and endpoint shapes without network."""
+    keys = (
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "LLM_API_KEY",
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+    )
+    saved = {key: os.environ.get(key) for key in keys}
+    checks: list[tuple[str, bool]] = []
+    try:
+        for key in keys:
+            os.environ.pop(key, None)
+
+        os.environ["LLM_API_KEY"] = "llm-key"
+        checks.append(
+            (
+                "generic key uses Gemini defaults",
+                _provider_config() == ("llm-key", GEMINI_BASE_URL, GEMINI_MODEL),
+            )
+        )
+
+        os.environ["GROQ_API_KEY"] = "groq-key"
+        checks.append(
+            (
+                "Groq wins over generic key",
+                _provider_config() == ("groq-key", GROQ_BASE_URL, GROQ_MODEL),
+            )
+        )
+
+        os.environ["GEMINI_API_KEY"] = "gemini-key"
+        checks.append(
+            (
+                "Gemini wins over Groq",
+                _provider_config() == ("gemini-key", GEMINI_BASE_URL, GEMINI_MODEL),
+            )
+        )
+
+        os.environ["LLM_MODEL"] = "custom-model"
+        os.environ["LLM_BASE_URL"] = "https://example.test/v1"
+        checks.append(
+            (
+                "env overrides provider defaults",
+                _provider_config()
+                == ("gemini-key", "https://example.test/v1", "custom-model"),
+            )
+        )
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    checks.extend(
+        [
+            (
+                "Gemini endpoint normalised",
+                _chat_endpoint(GEMINI_BASE_URL)
+                == GEMINI_BASE_URL + "/chat/completions",
+            ),
+            (
+                "Groq endpoint normalised",
+                _chat_endpoint(GROQ_BASE_URL) == GROQ_BASE_URL + "/chat/completions",
+            ),
+            (
+                "dotenv quotes stripped",
+                _parse_dotenv_line('  GEMINI_API_KEY = "abc"  ')
+                == ("GEMINI_API_KEY", "abc"),
+            ),
+            (
+                "dotenv export and single quotes",
+                _parse_dotenv_line("export GROQ_API_KEY='g-key'")
+                == ("GROQ_API_KEY", "g-key"),
+            ),
+        ]
+    )
+    return checks
 
 
 def _self_test() -> int:
@@ -298,12 +478,19 @@ def _self_test() -> int:
         "change_events": [{"commit_message": injection}],
     }
 
-    saved_key = os.environ.pop("LLM_API_KEY", None)
+    # Force offline explicitly: empty values win over both the environment and
+    # any key auto-loaded from .env, so this test never makes a network call.
+    saved = {key: os.environ.get(key) for key in DOTENV_KEYS}
     try:
+        for key in DOTENV_KEYS:
+            os.environ[key] = ""
         offline = summarize_incident(decision, telemetry)
     finally:
-        if saved_key is not None:
-            os.environ["LLM_API_KEY"] = saved_key
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     checks: list[tuple[str, bool]] = [
         ("offline summary is text", isinstance(offline, str) and bool(offline)),
@@ -330,8 +517,9 @@ def _self_test() -> int:
             "ATTRIBUTED" in _guard_summary(decision, "A rollback was proposed."),
         ),
     ]
+    checks.extend(_provider_checks())
 
-    print("Online mode:", "enabled" if os.environ.get("LLM_API_KEY") else "offline")
+    print("Online mode:", _provider_name())
     print("Offline summary:", offline)
     failed = 0
     for label, ok in checks:

@@ -558,7 +558,10 @@ def _check_result(result: Mapping[str, Any]) -> bool:
 
 def _self_test() -> int:
     """Run scenarios A and B against a temp database and report PASS/FAIL."""
-    saved_key = os.environ.pop("LLM_API_KEY", None)
+    llm_keys = ("GEMINI_API_KEY", "GROQ_API_KEY", "LLM_API_KEY")
+    saved_keys = {key: os.environ.get(key) for key in llm_keys}
+    for key in llm_keys:
+        os.environ[key] = ""
     failures = 0
     try:
         with TemporaryDirectory() as tmp:
@@ -585,8 +588,11 @@ def _self_test() -> int:
             )
             failures += 0 if missing_ok else 1
     finally:
-        if saved_key is not None:
-            os.environ["LLM_API_KEY"] = saved_key
+        for key, value in saved_keys.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     print("self-test:", "OK" if failures == 0 else f"{failures} failure(s)")
     return 0 if failures == 0 else 1

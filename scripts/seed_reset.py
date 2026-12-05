@@ -11,9 +11,20 @@ UNTRACKED artifact - this script deletes it (plus its -wal/-shm sidecars),
 recreates it with the SQLite-WAL conventions the platform mandates
 (``PRAGMA journal_mode=WAL`` and ``busy_timeout=5000`` for the Event
 Store / Transactional Outbox / Idempotency tables) and loads the SHIPPED
-fixtures read-only. It never modifies ``fixtures/`` and never commits DB
-files (``.gitignore`` already covers ``*.db``/``*.sqlite*``/``.env``); the
-database itself lives OUTSIDE the repo (AGENTS.md §14D).
+fixtures read-only into a small, auditable REGISTRY (one row per scenario:
+fixture path, reading, window, row counts, load timestamp). It never
+modifies ``fixtures/`` and never commits DB files (``.gitignore`` already
+covers ``*.db``/``*.sqlite*``/``.env``); the database itself lives
+OUTSIDE the repo (AGENTS.md §14D).
+
+What it is NOT: a prerequisite for pytest or for the platform API/worker.
+The platform services manage their OWN event-store schema - ``api/main.py``
+creates its tables on first use and auto-seeds demo incidents the first
+time ``GET /incidents`` sees an empty table, and the pytest session points
+``CHABAGAN_DB_PATH`` at its own fresh temp database (see
+``tests/conftest.py``). This script exists so a human can reset the
+shared demo database to a known, reproducible fixture state in one
+command (§14D), not to feed the app.
 
 Location: ``--db PATH`` overrides everything; otherwise the
 ``CHABAGAN_DB_PATH`` environment variable wins; otherwise the default is

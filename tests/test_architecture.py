@@ -29,9 +29,11 @@ Additionally ``core/__init__.py`` must export the decision entry point
 ``analyze_incident`` - the contract ``worker/runner.py`` and
 ``tests/run_all.py`` rely on, asserted by importing the real package.
 
-A branch whose layer is absent simply yields no parameters (its guard
-activates automatically on merge); the whole module skips only when
-neither layer contains Python files.
+A branch whose layer is absent simply has no tests DEFINED (the guard
+activates automatically, with zero skips, the moment that lane merges -
+the file lists are computed at import time); the whole module skips only
+when neither layer contains Python files, because then there is nothing
+pure left to guard.
 """
 
 from __future__ import annotations
@@ -99,16 +101,6 @@ if not DOMAIN_FILES and not CORE_FILES:
         allow_module_level=True,
     )
 
-DOMAIN_ONLY = pytest.mark.skipif(
-    not DOMAIN_FILES,
-    reason="domain/ not yet implemented (Person 1 lane); "
-    "architecture guard activates on merge",
-)
-CORE_ONLY = pytest.mark.skipif(
-    not CORE_FILES,
-    reason="core/ not yet present; engine guard activates on merge",
-)
-
 
 def _file_id(path: Path) -> str:
     """Parametrize id: the path relative to the repo root."""
@@ -154,90 +146,90 @@ def _doc_statement_ids(tree: ast.AST) -> set[int]:
 
 
 # ------------------------------------------------------------------ domain/ branch
-@DOMAIN_ONLY
-@pytest.mark.parametrize("py_file", DOMAIN_FILES, ids=_file_id)
-def test_domain_file_is_valid_pure_python(py_file: Path) -> None:
-    """Every domain file parses and imports no framework/infra module."""
-    source = py_file.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(py_file))  # SyntaxError -> failure
-    offenders = sorted(_import_roots(tree) & FORBIDDEN_IMPORT_ROOTS)
-    assert not offenders, (
-        f"{py_file} imports forbidden modules {offenders}; "
-        "domain/ must stay pure Python (adapters belong in adapters/)"
-    )
+# Activates automatically (zero skips) the moment domain/ lands; while the
+# lane is absent no tests are defined at all.
+if DOMAIN_FILES:
 
+    @pytest.mark.parametrize("py_file", DOMAIN_FILES, ids=_file_id)
+    def test_domain_file_is_valid_pure_python(py_file: Path) -> None:
+        """Every domain file parses and imports no framework/infra module."""
+        source = py_file.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(py_file))  # SyntaxError -> failure
+        offenders = sorted(_import_roots(tree) & FORBIDDEN_IMPORT_ROOTS)
+        assert not offenders, (
+            f"{py_file} imports forbidden modules {offenders}; "
+            "domain/ must stay pure Python (adapters belong in adapters/)"
+        )
 
-@DOMAIN_ONLY
-@pytest.mark.parametrize("py_file", DOMAIN_FILES, ids=_file_id)
-def test_domain_file_never_hardcodes_scenario_ids(py_file: Path) -> None:
-    """No string literal in domain/ names a scenario A-R identifier."""
-    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-    hits: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            for literal in SCENARIO_LITERALS:
-                if literal in node.value:
-                    hits.append(literal)
-    assert not hits, (
-        f"{py_file} hard-codes scenario identifiers {sorted(set(hits))}; "
-        "locate causes by mechanism, never by scenario ID (anti-cheat)"
-    )
+    @pytest.mark.parametrize("py_file", DOMAIN_FILES, ids=_file_id)
+    def test_domain_file_never_hardcodes_scenario_ids(py_file: Path) -> None:
+        """No string literal in domain/ names a scenario A-R identifier."""
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        hits: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for literal in SCENARIO_LITERALS:
+                    if literal in node.value:
+                        hits.append(literal)
+        assert not hits, (
+            f"{py_file} hard-codes scenario identifiers {sorted(set(hits))}; "
+            "locate causes by mechanism, never by scenario ID (anti-cheat)"
+        )
 
 
 # ------------------------------------------------------------------ core/ branch
-@CORE_ONLY
-@pytest.mark.parametrize("py_file", CORE_FILES, ids=_file_id)
-def test_core_file_is_valid_pure_python(py_file: Path) -> None:
-    """Every engine file parses and imports no framework/infra module."""
-    source = py_file.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(py_file))  # SyntaxError -> failure
-    offenders = sorted(_import_roots(tree) & FORBIDDEN_IMPORT_ROOTS)
-    assert not offenders, (
-        f"{py_file} imports forbidden modules {offenders}; "
-        "core/ must stay pure Python (adapters belong in adapters/)"
-    )
+# Same guard, defined while core/ exists (and re-activated automatically
+# by the domain/ branch above if the D1 rename lands later).
+if CORE_FILES:
 
+    @pytest.mark.parametrize("py_file", CORE_FILES, ids=_file_id)
+    def test_core_file_is_valid_pure_python(py_file: Path) -> None:
+        """Every engine file parses and imports no framework/infra module."""
+        source = py_file.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(py_file))  # SyntaxError -> failure
+        offenders = sorted(_import_roots(tree) & FORBIDDEN_IMPORT_ROOTS)
+        assert not offenders, (
+            f"{py_file} imports forbidden modules {offenders}; "
+            "core/ must stay pure Python (adapters belong in adapters/)"
+        )
 
-@CORE_ONLY
-@pytest.mark.parametrize("py_file", CORE_FILES, ids=_file_id)
-def test_core_file_never_hardcodes_scenario_ids(py_file: Path) -> None:
-    """No code literal in core/ names a scenario A-R identifier.
+    @pytest.mark.parametrize("py_file", CORE_FILES, ids=_file_id)
+    def test_core_file_never_hardcodes_scenario_ids(py_file: Path) -> None:
+        """No code literal in core/ names a scenario A-R identifier.
 
-    Statement-level doc strings may reference a scenario label in prose
-    (inert documentation); any literal in a VALUE position - the only place
-    that could key a verdict off an ID - is banned.
-    """
-    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-    docs = _doc_statement_ids(tree)
-    hits: list[str] = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and id(node) not in docs
-        ):
-            for literal in SCENARIO_LITERALS:
-                if literal in node.value:
-                    hits.append(literal)
-    assert not hits, (
-        f"{py_file} hard-codes scenario identifiers {sorted(set(hits))} in "
-        "code literals; locate causes by mechanism, never by scenario ID "
-        "(anti-cheat)"
-    )
+        Statement-level doc strings may reference a scenario label in prose
+        (inert documentation); any literal in a VALUE position - the only
+        place that could key a verdict off an ID - is banned.
+        """
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        docs = _doc_statement_ids(tree)
+        hits: list[str] = []
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and id(node) not in docs
+            ):
+                for literal in SCENARIO_LITERALS:
+                    if literal in node.value:
+                        hits.append(literal)
+        assert not hits, (
+            f"{py_file} hard-codes scenario identifiers {sorted(set(hits))} in "
+            "code literals; locate causes by mechanism, never by scenario ID "
+            "(anti-cheat)"
+        )
 
+    def test_core_package_exports_analyze_incident() -> None:
+        """``core/__init__.py`` must export the decision entry point.
 
-@CORE_ONLY
-def test_core_package_exports_analyze_incident() -> None:
-    """``core/__init__.py`` must export the decision entry point.
-
-    This is the contract ``worker/runner.py`` overlays and
-    ``tests/run_all.py`` discovers; importing the real package keeps the
-    guard non-vacuous (a broken or missing export fails here, not silently
-    at demo time).
-    """
-    module = importlib.import_module("core")
-    entry = getattr(module, "analyze_incident", None)
-    assert callable(entry), (
-        "core/__init__.py must export callable analyze_incident "
-        "(the entry point worker/runner.py and tests/run_all.py discover)"
-    )
+        This is the contract ``worker/runner.py`` overlays and
+        ``tests/run_all.py`` discovers; importing the real package keeps the
+        guard non-vacuous (a broken or missing export fails here, not
+        silently at demo time).
+        """
+        module = importlib.import_module("core")
+        entry = getattr(module, "analyze_incident", None)
+        assert callable(entry), (
+            "core/__init__.py must export callable analyze_incident "
+            "(the entry point worker/runner.py and tests/run_all.py discover)"
+        )

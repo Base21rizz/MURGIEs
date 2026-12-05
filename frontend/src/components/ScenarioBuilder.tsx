@@ -62,11 +62,12 @@ function collectDiffs(base: unknown, working: unknown, path: string, out: DiffEn
   });
 }
 
-/** Token-level replace inside every string value (keys untouched). */
+/** Token-level replace inside every string value (keys untouched) — same
+ * semantics as tools/mutation_test.py rename_services: plain all-occurrence
+ * substring replacement of the service token across the whole document. */
 function renameToken(doc: Record<string, unknown>, from: string, to: string): void {
-  const pattern = new RegExp(`\\b${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
   const walk = (value: unknown): unknown => {
-    if (typeof value === 'string') return value.replace(pattern, to);
+    if (typeof value === 'string') return value.split(from).join(to);
     if (Array.isArray(value)) return value.map(walk);
     if (value !== null && typeof value === 'object') {
       const copy: Record<string, unknown> = {};

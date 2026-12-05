@@ -134,7 +134,7 @@ function DecisionCard({ title, run }: { title: string; run: IncidentResult | nul
 }
 
 /**
- * U2 — Scenario Builder: a judge loads a REAL scenario JSON, edits a deep
+ * U2 — Custom Scenario Lab: a judge loads a REAL scenario JSON, edits a deep
  * copy in the browser with fixed controls, presses Analyze, and sees the
  * decision (original vs edited) from POST /api/analyze. The browser never
  * computes decisions or percentages; only API fields are rendered.
@@ -383,7 +383,7 @@ export function ScenarioBuilder({
   const objectiveNum = parseFloat(objectiveInput);
 
   return (
-    <section className="flex flex-col gap-3" aria-label="Scenario Builder">
+    <section className="flex flex-col gap-3" aria-label="Custom Scenario Lab">
       {apiBanner && (
         <div className="rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-3.5 py-2.5 text-xs text-amber-200" role="alert">
           {apiBanner}

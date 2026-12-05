@@ -168,6 +168,28 @@
   scrollbar-width: thin;
 }
 
+/* Inside the card deck, slide content must be FLAT: the deck card already
+   provides the single surface + border, so nested .panel chrome (extra
+   borders, backgrounds, radii) is stripped to avoid the double-box look. */
+.deck-card .panel {
+  border: none;
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* While the card-deck spring is in motion ([data-animating='true']), nested
+   backdrop filters force full repaints every frame and make the transition
+   feel clunky. Swap them for solid surfaces during motion; the deck restores
+   the glass look when the spring settles. */
+[data-animating='true'] .deck-card,
+[data-animating='true'] .deck-card .panel,
+[data-animating='true'] .deck-card .guardrail-badge {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
 .scrollbar-subtle::-webkit-scrollbar { width: 6px; }
 .scrollbar-subtle::-webkit-scrollbar-thumb { border-radius: 999px; background: #334155; }
 

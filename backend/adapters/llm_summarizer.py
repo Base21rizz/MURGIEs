@@ -17,15 +17,21 @@ Design
 Environment
 -----------
 ``GEMINI_API_KEY``  Google Gemini key (primary; model ``gemini-3.5-flash-lite``).
-``GROQ_API_KEY``    Groq key (fallback; model ``openai/gpt-oss-20b``).
-``LLM_API_KEY``     Generic key (Gemini defaults) when no provider key is set.
+``LLM_API_KEY``     Generic key (Gemini defaults) when no Gemini key is set.
 ``LLM_BASE_URL``    OpenAI-compatible base URL; overrides the provider default.
 ``LLM_MODEL``       Chat model name; overrides the provider default.
+``GROQ_API_KEY``    **NOT supported**: ignored, and ``gsk_...`` BYOK keys are
+                    never routed to Groq.  The platform stays on the
+                    deterministic rules path instead (B2).
 
-Keys starting with ``AIza`` resolve to the Gemini OpenAI-compatible endpoint
-and keys starting with ``gsk_`` to Groq's, so a caller's own key (BYOK) is
-routed to the right provider automatically; ``LLM_BASE_URL`` / ``LLM_MODEL``
-still win when explicitly set.
+Keys starting with ``AIza`` resolve to the Gemini OpenAI-compatible endpoint,
+so a caller's own key (BYOK) is routed automatically; ``LLM_BASE_URL`` /
+``LLM_MODEL`` still win when explicitly set.
+
+Every provider failure is caught and reported honestly: the decision comes
+from the deterministic rules path with ``llm_mode: "rules_fallback"`` plus a
+one-line ``llm_reason`` (never key material); a working LLM pass reports
+``llm_mode: "llm"``.
 
 The repository-root ``.env`` file is loaded with the standard library only and
 never overwrites variables already present in the process environment.
@@ -282,17 +288,15 @@ def _build_messages(
 def detect_provider_from_key(api_key: Any) -> tuple[str, str] | None:
     """Return ``(base_url, model)`` inferred from a key's prefix, or ``None``.
 
-    ``AIza...`` keys are Google Gemini (OpenAI-compatible endpoint) and
-    ``gsk_...`` keys are Groq.  Any other shape says "unknown" and the caller
-    keeps its own defaults.
+    ``AIza...`` keys are Google Gemini (OpenAI-compatible endpoint).  Groq
+    ``gsk_...`` keys are **not supported** (B2): any other key shape also says
+    "unknown" and the caller keeps its Gemini defaults.
     """
     if not isinstance(api_key, str):
         return None
     key = api_key.strip()
     if key.startswith(GEMINI_KEY_PREFIX):
         return GEMINI_BASE_URL, GEMINI_MODEL
-    if key.startswith(GROQ_KEY_PREFIX):
-        return GROQ_BASE_URL, GROQ_MODEL
     return None
 
 
@@ -304,11 +308,14 @@ def resolve_provider(
     Priority:
 
     1. a per-request key (``X-API-Key`` / ``api_key`` body field) -- its
-       provider is auto-detected from the key prefix (``AIza`` -> Gemini,
-       ``gsk_`` -> Groq; unknown prefixes keep the Gemini defaults),
-    2. ``GEMINI_API_KEY`` -> 3. ``GROQ_API_KEY`` -> 4. ``LLM_API_KEY``
-       (the repository-root ``.env`` is auto-loaded for these),
-    5. ``None`` when no key is configured, meaning "stay offline".
+       provider is auto-detected from the key prefix (``AIza`` -> Gemini;
+       Groq ``gsk_`` and unknown prefixes keep the Gemini defaults),
+    2. ``GEMINI_API_KEY`` -> 3. generic ``LLM_API_KEY`` (the repository-root
+       ``.env`` is auto-loaded for these),
+    4. ``None`` when no key is configured, meaning "stay offline".
+
+    Groq is **not supported** (B2): a ``GROQ_API_KEY`` or ``gsk_...`` BYOK key
+    is never routed to Groq; the caller simply stays on the rules path.
 
     ``LLM_BASE_URL`` and ``LLM_MODEL`` always override the defaults, and an
     explicit ``model`` argument (the caller's ``{"model": ...}`` field) wins
@@ -353,19 +360,17 @@ def llm_status() -> dict[str, Any]:
 def _provider_config() -> tuple[str, str, str] | None:
     """Return ``(api_key, base_url, model)`` for the first configured provider.
 
-    Priority is ``GEMINI_API_KEY`` -> ``GROQ_API_KEY`` -> generic ``LLM_API_KEY``
-    (which uses the Gemini defaults).  ``LLM_BASE_URL`` and ``LLM_MODEL`` always
-    override the selected provider's defaults.  Returns ``None`` when no key is
-    configured, which means the caller must stay offline.
+    Priority is ``GEMINI_API_KEY`` -> generic ``LLM_API_KEY`` (which uses the
+    Gemini defaults).  ``GROQ_API_KEY`` is **not supported** (B2) and is
+    ignored.  ``LLM_BASE_URL`` and ``LLM_MODEL`` always override the defaults.
+    Returns ``None`` when no supported key is configured, which means the
+    caller must stay offline on the rules path.
     """
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
     llm_key = os.environ.get("LLM_API_KEY", "").strip()
 
     if gemini_key:
         api_key, base_url, model = gemini_key, GEMINI_BASE_URL, GEMINI_MODEL
-    elif groq_key:
-        api_key, base_url, model = groq_key, GROQ_BASE_URL, GROQ_MODEL
     elif llm_key:
         api_key, base_url, model = llm_key, GEMINI_BASE_URL, GEMINI_MODEL
     else:
@@ -380,10 +385,10 @@ def _provider_name() -> str:
     """Return a short, key-free provider label for the self-test banner."""
     if os.environ.get("GEMINI_API_KEY", "").strip():
         return "gemini"
-    if os.environ.get("GROQ_API_KEY", "").strip():
-        return "groq"
     if os.environ.get("LLM_API_KEY", "").strip():
         return "gemini (generic LLM_API_KEY)"
+    if os.environ.get("GROQ_API_KEY", "").strip():
+        return "groq (unsupported - ignored)"
     return "offline"
 
 
@@ -738,7 +743,9 @@ def detective_briefing(
     confidence_map: Mapping[str, Any] = (
         confidence if isinstance(confidence, Mapping) else {}
     )
-    fallback = _offline_briefing(verified, evidence_map, confidence_map)
+    fallback = dict(_offline_briefing(verified, evidence_map, confidence_map))
+    fallback["llm_mode"] = "rules_fallback"
+    fallback["llm_reason"] = "no supported provider key configured"
     try:
         provider = resolve_provider(api_key, model=model)
         if provider is None:
@@ -763,7 +770,10 @@ def detective_briefing(
             "llm_used": True,
         }
         if not briefing["connected_dots"] or not briefing["recommended_solution"]:
+            fallback["llm_reason"] = "provider response had no usable fields"
             return fallback
+        briefing["llm_mode"] = "llm"
+        briefing["llm_reason"] = ""
         return briefing
     except (
         urllib.error.URLError,
@@ -773,7 +783,12 @@ def detective_briefing(
         KeyError,
         IndexError,
         TypeError,
-    ):
+    ) as exc:
+        # One line, no key material (credentials travel in headers, never in
+        # exception text); capped so a verbose provider page cannot flood UI.
+        fallback["llm_reason"] = _one_line(
+            f"provider call failed: {type(exc).__name__}: {exc}", 200
+        )
         return fallback
 
 
@@ -843,9 +858,9 @@ def _provider_checks() -> list[tuple[str, bool]]:
         # BYOK: per-request keys are routed from their own prefix (env clean).
         checks.append(
             (
-                "gsk_ prefix selects Groq",
+                "gsk_ prefix is NOT routed to Groq (unsupported)",
                 resolve_provider("gsk_test123")
-                == ("gsk_test123", GROQ_BASE_URL, GROQ_MODEL),
+                == ("gsk_test123", GEMINI_BASE_URL, GEMINI_MODEL),
             )
         )
         checks.append(
@@ -865,8 +880,8 @@ def _provider_checks() -> list[tuple[str, bool]]:
         checks.append(
             (
                 "per-request model override wins",
-                resolve_provider("gsk_abc", model="llama-x")
-                == ("gsk_abc", GROQ_BASE_URL, "llama-x"),
+                resolve_provider("AIzaSyTEST", model="gemini-x")
+                == ("AIzaSyTEST", GEMINI_BASE_URL, "gemini-x"),
             )
         )
 
@@ -881,15 +896,23 @@ def _provider_checks() -> list[tuple[str, bool]]:
         os.environ["GROQ_API_KEY"] = "groq-key"
         checks.append(
             (
-                "Groq wins over generic key",
-                _provider_config() == ("groq-key", GROQ_BASE_URL, GROQ_MODEL),
+                "GROQ_API_KEY is ignored (unsupported)",
+                _provider_config() == ("llm-key", GEMINI_BASE_URL, GEMINI_MODEL),
+            )
+        )
+
+        os.environ.pop("LLM_API_KEY", None)
+        checks.append(
+            (
+                "GROQ_API_KEY alone means offline",
+                _provider_config() is None,
             )
         )
 
         os.environ["GEMINI_API_KEY"] = "gemini-key"
         checks.append(
             (
-                "Gemini wins over Groq",
+                "Gemini wins over a Groq key",
                 _provider_config() == ("gemini-key", GEMINI_BASE_URL, GEMINI_MODEL),
             )
         )
@@ -906,8 +929,8 @@ def _provider_checks() -> list[tuple[str, bool]]:
         checks.append(
             (
                 "LLM_BASE_URL overrides the BYOK prefix base",
-                resolve_provider("gsk_abc")
-                == ("gsk_abc", "https://example.test/v1", "custom-model"),
+                resolve_provider("AIzaSyTEST")
+                == ("AIzaSyTEST", "https://example.test/v1", "custom-model"),
             )
         )
     finally:
@@ -1079,7 +1102,20 @@ def _self_test() -> int:
             (
                 "detective briefing has all fields",
                 set(briefing)
-                == {"connected_dots", "recommended_solution", "narrative", "llm_used"},
+                == {
+                    "connected_dots",
+                    "recommended_solution",
+                    "narrative",
+                    "llm_used",
+                    "llm_mode",
+                    "llm_reason",
+                },
+            ),
+            (
+                "offline briefing reports rules_fallback honestly",
+                briefing["llm_mode"] == "rules_fallback"
+                and isinstance(briefing["llm_reason"], str)
+                and bool(briefing["llm_reason"]),
             ),
             (
                 "detective dots are 1-3 non-empty bullets",

@@ -1,11 +1,12 @@
 # EVIDENCE — real command outputs (freeze, 5 Dec 2026)
 
 Every block below is a paste of a command **run on this machine** on
-**2026-12-05, 06:50–07:40 (+06:00)** against commit
+**2026-12-05, 06:50–07:40 (+06:00)** against frozen code commit
 **`258494a`** ("Merge remote-tracking branch 'origin/feat/person3-backend'")
-on `main`, Python 3.10.11 in `.venv`, unless noted. The frozen code state is
-that commit; the `freeze-final` tag points at the closing docs commit that
-records it. No output ⇒ no claim anywhere in this documentation.
+on `main`, Python 3.10.11 in `.venv`, unless noted. The documentation set
+itself froze at `2f555d0`; the **`freeze-final`** tag marks the closing
+commit on `main` (see `git describe --tags`). No output ⇒ no claim anywhere
+in this documentation.
 
 A fresh `python scripts/seed_reset.py` precedes every full `pytest` pass
 (§14D workflow; deterministic idempotency keys).

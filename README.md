@@ -215,6 +215,6 @@ Integration branch: `qa/code-freeze`; final state merged to `main`.
 
 ## Freeze record
 
-Frozen code state: **`258494a`** (see `docs/EVIDENCE.md`; every claim there
-was produced against it). Closing tag: **`freeze-final`** on the `main`
-commit that records this SHA.
+- Frozen **code** state: `258494a` (every EVIDENCE claim was produced against it)
+- Freeze documentation commit: `2f555d0`
+- Closing commit + **`freeze-final`** tag: see `git describe --tags` on `main`

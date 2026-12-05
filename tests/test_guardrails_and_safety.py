@@ -426,11 +426,15 @@ def _get_incident_ids(client: Any) -> list[str]:
 
 
 def _seeded_incident_id(client: Any) -> str:
-    """One real incident id, or SKIP (backend not seeded / no route)."""
+    """One real incident id, or SKIP (route/app unavailable)."""
     ids = _get_incident_ids(client)
     if not ids:
         pytest.skip(
-            "backend not seeded (or /incidents not implemented); run scripts/seed_reset.py"
+            "GET /incidents returned no incident ids: the app auto-seeds demo "
+            "incidents on the first GET against an empty table (api/main.py "
+            "_seed_demo_incidents), so an empty list means the route is "
+            "missing or the store failed - NOT that scripts/seed_reset.py "
+            "must be run (conftest.isolated_platform_db provides a fresh DB)"
         )
     return ids[0]
 
@@ -457,8 +461,10 @@ def _count_action_executed(client: Any, iid: str) -> int | None:
 def api_client() -> Any:
     """In-process FastAPI TestClient around the merged api app.
 
-    Skips until Person 3 lands ``api/main.py`` (or ``backend.main``),
-    and also skips when the app cannot start (e.g. unseeded DB).
+    Skips until Person 3 lands ``api/main.py`` (or ``backend.main``), and
+    also skips when the app itself cannot start under the session's
+    isolated temp DB (conftest.isolated_platform_db) - a startup failure
+    here is an app/environment problem, never a seeding one.
     """
     app_module = try_import("api.main", "backend.main")
     if app_module is None:
@@ -478,7 +484,9 @@ def api_client() -> Any:
     except Exception as exc:  # noqa: BLE001 - startup failure means "not ready"
         pytest.skip(
             f"api app failed to start ({type(exc).__name__}: {exc}); "
-            "is the DB seeded? run scripts/seed_reset.py"
+            "conftest.isolated_platform_db already points CHABAGAN_DB_PATH "
+            "at a fresh temp DB and the app auto-seeds incidents, so this is "
+            "an app/environment failure, not a seeding problem"
         )
 
 

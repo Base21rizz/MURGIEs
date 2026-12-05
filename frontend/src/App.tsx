@@ -419,10 +419,8 @@ export default function App() {
           <main id="analysis-workspace" className="mx-auto flex w-full max-w-[1920px] flex-1 scroll-mt-24 flex-col gap-4 px-3 pb-10 pt-4 sm:px-5" aria-live="polite">
             {pageError && <ErrorBanner message={pageError.message} retryLabel={pageError.source === 'run' ? 'Retry analysis' : 'Retry connection'} onRetry={() => void (pageError.source === 'run' ? runAnalysis() : loadScenarios())} onDismiss={() => setPageError(null)} />}
 
-            {view === 'builder' ? (
-              <ScenarioBuilder scenarios={scenarios} onAnalyzed={setResult} onOpenDashboard={() => setView('ops')} />
-            ) : (
-              <>
+            {/* Both views stay mounted so in-progress lab work survives tab switches */}
+            <div className={`flex-col gap-4 ${view === 'builder' ? 'hidden' : 'flex'}`}>
             {/* Top part — operational telemetry hero carousel */}            <CardCarousel
               eyebrow="Operational telemetry"
               slides={[
@@ -456,8 +454,11 @@ export default function App() {
                 { id: 'history', label: 'Incident history', content: <HistoryPanel entries={history} loading={historyLoading} error={historyError} onSelect={inspectHistory} onRefresh={() => void refreshHistory()} /> },
               ]}
             />
-              </>
-            )}
+            </div>
+
+            <div className={view === 'builder' ? 'flex flex-col gap-4' : 'hidden'}>
+              <ScenarioBuilder scenarios={scenarios} onAnalyzed={setResult} onOpenDashboard={() => setView('ops')} />
+            </div>
             </main>
         </div>
     </div>

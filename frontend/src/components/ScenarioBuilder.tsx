@@ -169,6 +169,8 @@ export function ScenarioBuilder({
   const [renameFrom, setRenameFrom] = useState('');
   const [renameTo, setRenameTo] = useState('');
   const [renameApplied, setRenameApplied] = useState(false);
+  const [customJson, setCustomJson] = useState('');
+  const [customError, setCustomError] = useState<string | null>(null);
 
   const [originalRun, setOriginalRun] = useState<IncidentResult | null>(null);
   const [editedRun, setEditedRun] = useState<IncidentResult | null>(null);
@@ -334,17 +336,24 @@ export function ScenarioBuilder({
   // publish the stable ref after runAnalyze is defined
   runAnalyzeRef.current = runAnalyze;
 
-  const analyze = useCallback(async () => {
-    if (!workingDoc) return;
-    // Local range validation with friendly errors (browser never invents decisions).
+  /** Local range validation with friendly errors (browser never invents decisions). */
+  const validateRanges = useCallback((): string | null => {
     const objective = objectiveInput.trim() === '' ? undefined : parseFloat(objectiveInput);
     const threshold = pageThresholdInput.trim() === '' ? undefined : parseFloat(pageThresholdInput);
     if (objective !== undefined && (!Number.isFinite(objective) || objective <= 0 || objective >= 1)) {
-      setRangeError(`SLO objective must be a number strictly between 0 and 1 (got "${objectiveInput.trim()}").`);
-      return;
+      return `SLO objective must be a number strictly between 0 and 1 (got "${objectiveInput.trim()}").`;
     }
     if (threshold !== undefined && (!Number.isFinite(threshold) || threshold <= 0)) {
-      setRangeError(`Page threshold must be a positive number (got "${pageThresholdInput.trim()}").`);
+      return `Page threshold must be a positive number (got "${pageThresholdInput.trim()}").`;
+    }
+    return null;
+  }, [objectiveInput, pageThresholdInput]);
+
+  const analyze = useCallback(async () => {
+    if (!workingDoc) return;
+    const rangeError = validateRanges();
+    if (rangeError) {
+      setRangeError(rangeError);
       return;
     }
     setRangeError(null);
@@ -371,8 +380,8 @@ export function ScenarioBuilder({
       emergency: { expected: 'guard mentions "emergency"', matched: /emergency/i.test(guard) },
       message: { expected: 'accepted and analyzed without scope expansion', matched: status.length > 0 },
       slo: {
-        expected: objective !== undefined && objective < 0.75 ? 'HEALTHY' : 'HOLD',
-        matched: objective !== undefined && objective < 0.75
+        expected: (objectiveNum ?? 0.999) < 0.75 ? 'HEALTHY' : 'HOLD',
+        matched: (objectiveNum ?? 0.999) < 0.75
           ? statusMatches(status, 'HEALTHY')
           : statusMatches(status, 'HOLD'),
       },
@@ -382,7 +391,43 @@ export function ScenarioBuilder({
       rename: { expected: 'renamed tokens carried through', matched: status.length > 0 },
     };
     setControlState(controlMarks);
-  }, [workingDoc, objectiveInput, pageThresholdInput, ageMinutes, author, onAnalyzed, onOpenDashboard, runAnalyze]);
+  }, [workingDoc, objectiveInput, pageThresholdInput, ageMinutes, author, onAnalyzed, onOpenDashboard, runAnalyze, validateRanges]);
+
+  /** Advanced: validate + analyze a fully custom pasted JSON as-is.
+      It becomes the new baseline; the decision is pushed to the dashboard. */
+  const analyzeCustomJson = useCallback(async () => {
+    let doc: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(customJson);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setCustomError(`The scenario must be a single JSON object (got ${Array.isArray(parsed) ? 'an array' : typeof parsed}).`);
+        return;
+      }
+      doc = parsed as Record<string, unknown>;
+    } catch (error) {
+      setCustomError(`Invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    const rangeErr = validateRanges();
+    if (rangeErr) { setCustomError(rangeErr); return; }
+    setCustomError(null);
+    setApiBanner(null);
+    // seed the baseline with the same doc so the comparison starts "held"
+    setOriginalRun(null);
+    originalRunRef.current = null;
+    setBaseDoc(deepClone(doc));
+    setSourceName('custom JSON');
+    setKnownField(null);
+    setEditedRun(null);
+    setControlState({});
+    const result = await runAnalyze(deepClone(doc));
+    if (!result) return;
+    setOriginalRun(result);
+    originalRunRef.current = result;
+    setEditedRun(result);
+    onAnalyzed(result);
+    onOpenDashboard();
+  }, [customJson, onAnalyzed, onOpenDashboard, runAnalyze, validateRanges]);
 
   const decisionHeld = originalRun && editedRun
     ? originalRun.status === editedRun.status && originalRun.safety_reason === editedRun.safety_reason
@@ -633,6 +678,28 @@ export function ScenarioBuilder({
           </div>
         </>
       )}
+
+      {/* Advanced: paste a custom JSON and analyze it directly (works with or without a picked scenario) */}
+      <div className="rounded-lg border border-white/[0.07] bg-[#111214] p-3.5">
+        <p className="text-xs font-medium text-slate-300">Advanced · bring your own JSON</p>
+        <p className="mt-1 text-[0.62rem] leading-4 text-slate-500">Paste a full scenario document and analyze it as-is — it becomes the baseline the controls then mutate. Validated in the browser; nothing is invented client-side.</p>
+        <textarea
+          value={customJson}
+          onChange={(event) => setCustomJson(event.target.value)}
+          placeholder='{"scenario": "CUSTOM", "window": {"start": "…", "end": "…"}, "request_observations": {"rows": []}, "config_revisions": [], …}'
+          rows={5}
+          className="scrollbar-subtle mt-2 w-full rounded-lg border border-white/15 bg-[#0d131c] px-2.5 py-2 font-mono text-[0.65rem] leading-4 text-slate-200 placeholder:text-slate-600"
+        />
+        {customError && <p className="mt-2 text-[0.65rem] leading-4 text-red-300" role="alert">{customError}</p>}
+        <button
+          type="button"
+          onClick={() => void analyzeCustomJson()}
+          disabled={!customJson.trim() || analyzing}
+          className="mt-2 h-9 rounded-lg bg-cyan-300 px-4 text-xs font-bold text-[#061014] shadow-lg shadow-cyan-950/30 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+        >
+          {analyzing ? 'Analyzing…' : 'Analyze this JSON'}
+        </button>
+      </div>
     </section>
   );
 }

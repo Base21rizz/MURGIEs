@@ -92,9 +92,16 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from backend.adapters.llm_summarizer import llm_status as llm_provider_status
+from backend.adapters.llm_summarizer import (
+    detective_briefing,
+)
+from backend.adapters.llm_summarizer import (
+    llm_status as llm_provider_status,
+)
 from backend.adapters.sqlite_store import SqliteStore
+from backend.worker.detective import compute_confidence, correlate_evidence
 from backend.worker.runner import run_scenario
+from core import analyze_incident
 
 _FIXTURES_DIR = _REPO_ROOT / "fixtures"
 #: Any single letter A-Z qualifies as a scenario id.  New scenario files added
@@ -370,6 +377,24 @@ _ACTIONABLE_STATUSES: frozenset[str] = frozenset(
 _AUTONOMY_STATE_KEY = "autonomy_level"
 
 
+class AnalyzeRequest(BaseModel):
+    """Body for ``POST /api/analyze``: a raw scenario payload for the engine.
+
+    ``scenario`` is the fixture-shaped document (request observations,
+    counters or an agentic fault replay).  Unknown shapes are handled by the
+    engine itself and come back as ``NEEDS_REVIEW`` with the reason - never a
+    5xx.  ``slo_objective`` must be a fraction in ``(0, 1]``.  ``api_key`` /
+    ``model`` are the same BYOK controls the run endpoints accept; the key is
+    used for the outbound LLM request only and never persisted or echoed.
+    """
+
+    scenario: dict[str, Any] = Field(default_factory=dict)
+    slo_objective: float = Field(0.999, gt=0.0, le=1.0)
+    rollback_history: list[dict[str, Any]] | None = None
+    api_key: str | None = Field(None, min_length=1, max_length=1024)
+    model: str | None = Field(None, min_length=1, max_length=128)
+
+
 class IncidentCreateRequest(BaseModel):
     """Body for ``POST /incidents``."""
 
@@ -580,6 +605,24 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def reject_oversized_bodies(request: Any, call_next: Any) -> Any:
+        """Return 413 before reading the body when Content-Length exceeds ~5 MB.
+
+        Scenario fixtures are a few KB; anything declaring megabytes is junk
+        (or an abuse attempt), so it is refused without buffering it.
+        """
+        limit = 5 * 1024 * 1024
+        declared = request.headers.get("content-length")
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            return _error_response(
+                413,
+                "payload_too_large",
+                "the request body exceeds the 5 MB analysis limit",
+                {"limit_bytes": limit, "declared_bytes": int(declared)},
+            )
+        return await call_next(request)
+
     @app.get("/api/health", tags=["system"])
     def health() -> dict[str, str]:
         """Liveness probe used by the frontend and the load balancer."""
@@ -696,6 +739,68 @@ def create_app() -> FastAPI:
     def llm_status_endpoint() -> dict[str, Any]:
         """Provider availability + BYOK support; never exposes key material."""
         return llm_provider_status()
+
+    @app.post("/api/analyze", tags=["analysis"])
+    def analyze_endpoint(
+        body: AnalyzeRequest,
+        x_api_key: str | None = Header(
+            default=None,
+            alias="X-API-Key",
+            description="Optional per-request LLM key (BYOK); never stored or logged",
+        ),
+        authorization: str | None = Header(
+            default=None,
+            description='Optional "Authorization: Bearer <key>" (BYOK)',
+        ),
+    ) -> Any:
+        """Analyze a raw scenario payload with the core engine (rules path).
+
+        The engine never raises: an unrecognised payload returns
+        ``status: NEEDS_REVIEW`` with the reason instead of a 5xx.  The
+        detective briefing runs with BYOK/server credentials and its outcome
+        is reported honestly as ``llm_mode`` (``"llm"`` or
+        ``"rules_fallback"``) plus a one-line ``llm_reason`` that never
+        contains key material.
+        """
+        try:
+            decision = analyze_incident(
+                body.scenario, body.rollback_history, objective=body.slo_objective
+            )
+        except Exception as exc:  # noqa: BLE001 - engine contract says never, stay safe
+            return _error_response(
+                500,
+                "analyze_failed",
+                "the core engine raised an unexpected error",
+                f"{type(exc).__name__}: {exc}",
+            )
+        llm_api_key, llm_model = _request_llm_credentials(
+            x_api_key, authorization, body
+        )
+        briefing: Mapping[str, Any] = {}
+        try:
+            evidence = correlate_evidence(body.scenario, body.rollback_history)
+            confidence = compute_confidence(evidence, decision)
+            briefing = detective_briefing(
+                decision,
+                evidence,
+                confidence,
+                api_key=llm_api_key,
+                model=llm_model,
+            )
+        except Exception:  # noqa: BLE001 - detective mode must never break analysis
+            briefing = {}
+        payload = dict(decision)
+        payload["llm_mode"] = (
+            briefing.get("llm_mode")
+            if isinstance(briefing.get("llm_mode"), str)
+            else "rules_fallback"
+        )
+        payload["llm_reason"] = (
+            briefing.get("llm_reason")
+            if isinstance(briefing.get("llm_reason"), str)
+            else "no supported provider key configured"
+        )
+        return payload
 
     @app.get("/api/history", tags=["history"])
     def history(

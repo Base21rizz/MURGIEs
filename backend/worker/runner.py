@@ -959,6 +959,19 @@ def run_scenario(
         if isinstance(briefing.get("recommended_solution"), str)
         else ""
     )
+    # Honest LLM provenance (B2): "llm" when the provider pass produced the
+    # briefing, "rules_fallback" with a one-line, secret-free reason when no
+    # supported key is configured or the provider call failed.
+    decision["llm_mode"] = (
+        briefing.get("llm_mode")
+        if isinstance(briefing.get("llm_mode"), str)
+        else "rules_fallback"
+    )
+    decision["llm_reason"] = (
+        briefing.get("llm_reason")
+        if isinstance(briefing.get("llm_reason"), str)
+        else ""
+    )
 
     details = dict(decision.get("details") or {})
     if used_core and stats is not None:

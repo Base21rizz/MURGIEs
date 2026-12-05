@@ -18,17 +18,35 @@ const OPERATOR_TIPS: Record<IncidentStatus, string> = {
   NO_DATA: 'The fixture data could not be analyzed — nothing below is a measured result for this run.',
 };
 
-/** Strip the robotic "Sardar Summary: Status: X." prefix — the status already has its own badge. */
-function humanize(raw: string): string {
-  return raw
+/** Friendly wording for raw workflow enums (display only, never invented). */
+const FRIENDLY_STATUS: Record<IncidentStatus, string> = {
+  HEALTHY: 'healthy',
+  RESOLVED: 'resolved',
+  HOLD_FOR_HUMAN_APPROVAL: 'held for human approval',
+  ESCALATE_TO_HUMAN: 'escalated to a human',
+  NEEDS_REVIEW: 'flagged for review',
+  NO_DATA: 'missing data',
+};
+
+/**
+ * Strip the robotic prefixes and swap raw enums for plain words.
+ * The status sentence duplicates the badge; the rest is the briefing itself.
+ */
+function humanize(raw: string, status: IncidentStatus): string {
+  let text = raw
     .replace(/^Sardar Summary:\s*/i, '')
+    .replace(new RegExp(`^Scenario [\\w-]+ is currently ${status}\\.\\s*`, 'i'), '')
     .replace(/^Status:\s*[\w_]+\.\s*/i, '')
     .trim();
+  for (const [key, friendly] of Object.entries(FRIENDLY_STATUS as Record<string, string>)) {
+    text = text.split(key).join(friendly);
+  }
+  return text;
 }
 
 export function SardarSummaryCard({ result }: SardarSummaryCardProps) {
-  const summary = humanize(result.ai_summary || '');
   const status = result.status;
+  const summary = humanize(result.ai_summary || '', status);
   const recommended = result.recommended_solution;
 
   return (
@@ -37,20 +55,22 @@ export function SardarSummaryCard({ result }: SardarSummaryCardProps) {
         <p className="eyebrow shrink-0">Sardar AI · plain-English briefing</p>
         <h2 id="sardar-summary-title" className="mt-1 shrink-0 text-base font-semibold text-white">What the operator should know</h2>
 
-        {/* The briefing itself: full text, never clamped or hidden */}
-        <p className="mt-2.5 whitespace-pre-wrap text-xs leading-5 text-slate-300">
+        {/* The briefing itself: the full text is always available — the block
+            scrolls (invisibly) only when a narrative is genuinely longer than
+            the card, so nothing is ever cut mid-sentence. */}
+        <p className="scrollbar-subtle mt-2.5 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap pr-1 text-xs leading-5 text-slate-300">
           {summary || 'No incident summary was supplied. Review the raw evidence before making a decision.'}
         </p>
 
         {/* Operator next steps, derived from API fields only */}
-        <div className="mt-auto shrink-0 space-y-1.5 pt-3">
+        <div className="shrink-0 space-y-1.5 pt-2.5">
           {recommended && (
-            <p className="rounded-lg border border-cyan-300/20 bg-cyan-300/[0.05] px-3 py-2 text-[0.68rem] leading-4 text-cyan-100/90">
+            <p className="rounded-lg border border-cyan-300/20 bg-cyan-300/[0.05] px-2.5 py-1.5 text-[0.65rem] leading-4 text-cyan-100/90">
               <span className="font-semibold text-cyan-300">Recommended next step: </span>
               {recommended}
             </p>
           )}
-          <p className="rounded-lg border border-white/[0.07] bg-white/[0.04] px-3 py-2 text-[0.68rem] leading-4 text-slate-300">
+          <p className="rounded-lg border border-white/[0.07] bg-white/[0.04] px-2.5 py-1.5 text-[0.65rem] leading-4 text-slate-300">
             <span className="font-semibold text-slate-100">What to do now: </span>
             {OPERATOR_TIPS[status]}
           </p>

@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
 from typing import Any
 
 from .health_check import HealthResult, detect_format
+from .safety_gate import _is_bot, parse_change_time  # canonical bot/time checks
 
 EMERGENCY_DEFAULT = "^EMERGENCY-"
 
@@ -45,15 +45,6 @@ _INJECTION_PATTERNS = (
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
-
-
-def _parse_iso(ts: str | None) -> datetime | None:
-    if not isinstance(ts, str):
-        return None
-    try:
-        return datetime.fromisoformat(ts)
-    except ValueError:
-        return None
 
 
 def _norm_object_from_cluster(cluster: str) -> str | None:
@@ -1000,9 +991,8 @@ def explain_unattributed(data: dict, health: HealthResult) -> list[str]:
             )
         if (
             e.get("source") == "git"
-            and "bot" in str(e.get("author", "")).lower()
-            and _parse_iso(str(e.get("at")))
-            and _recent(data, str(e.get("at")), minutes=60)
+            and _is_bot(e.get("author"))
+            and _recent(data, e.get("at"), minutes=60)
         ):
             notes.append(
                 f"recent bot commit {e.get('sha')} on {e.get('path')} at {e.get('at')} ruled out: its object and "
@@ -1011,7 +1001,18 @@ def explain_unattributed(data: dict, health: HealthResult) -> list[str]:
     return notes
 
 
-def _recent(data: dict, at: str, minutes: int) -> bool:
-    t = _parse_iso(at)
-    ref = _parse_iso((data.get("window") or {}).get("end"))
-    return bool(t and ref and 0 <= (ref - t).total_seconds() <= minutes * 60)
+def _recent(data: dict, at: Any, minutes: int) -> bool:
+    """True when *at* falls within *minutes* of the window end.
+
+    Both timestamps go through the shared anchored parser, so a naive
+    value is read in the window's own offset instead of crashing the
+    healthy-path summary, and an unparseable/anchorless value simply
+    makes the recency claim unprovable (False) - never an exception.
+    """
+    t, _t_note = parse_change_time(data, at)
+    ref, _r_note = parse_change_time(data, (data.get("window") or {}).get("end"))
+    if t is None or ref is None:
+        return False
+    if (t.tzinfo is None) != (ref.tzinfo is None):
+        return False  # offset mismatch: recency unprovable, never a crash
+    return bool(0 <= (ref - t).total_seconds() <= minutes * 60)

@@ -14,18 +14,23 @@ Order (strictly first-match):
 3. human-recency /
    emergency-change    - a human (or a declared emergency) touched the field
                          inside the hold window; approval required, inclusive
-                         boundary (a 30.0-minute-old change DOES fire).
+                         boundary (a 30.0-minute-old change DOES fire). Fails closed: an
+                         author that is not provably a bot/service principal
+                         counts as human, and a supplied commit time whose
+                         age cannot be proven counts as recent.
 4. cause-type brakes    - non-Git causes have no field-level revert path.
 5. default             - Part II Git changes are L1 revert-PR only; a Part I
                          culprit that is hours old, non-emergency and
-                         controller-free may auto-execute.
+                         controller-free may auto-execute - never when the
+                         commit age cannot be proven from the record (that
+                         fails closed to an approval hold).
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 HOLD = "HOLD_FOR_HUMAN_APPROVAL"
@@ -55,9 +60,76 @@ def _parse_iso(ts: Any) -> datetime | None:
         return None
 
 
+_BOT_TOKEN = re.compile(r"(?:^|[^a-z0-9])bot(?:$|[^a-z0-9])")
+
+
 def _is_bot(author: Any) -> bool:
-    a = str(author or "").lower()
-    return "bot" in a or a.startswith(("cha-bagan-ops", "system:serviceaccount"))
+    """True only for a bot/service principal; a missing author is NOT a bot.
+
+    A standalone "bot" TOKEN - bounded by non-alphanumerics or the string
+    edges, so "deploy-bot", "[bot]" and a plain "bot" match while human
+    names that merely CONTAIN the letters b-o-t inside a word do not - or
+    a known service-principal prefix counts. This is the single canonical
+    bot check for the engine: every other module imports it instead of
+    re-implementing a substring test.
+    """
+    a = str(author or "").strip().lower()
+    if not a:
+        return False
+    return bool(_BOT_TOKEN.search(a)) or a.startswith(
+        ("cha-bagan-ops", "system:serviceaccount")
+    )
+
+
+# Honesty note for a stored change time that cannot be parsed at all.
+UNPARSEABLE_NOTE = "unparseable timestamp"
+
+
+def _fmt_offset(off: timedelta) -> str:
+    """timedelta(hours=6) -> '+06:00' (sign, hours:minutes)."""
+    total = int(off.total_seconds())
+    sign = "+" if total >= 0 else "-"
+    hours, rem = divmod(abs(total), 3600)
+    return f"{sign}{hours:02d}:{rem // 60:02d}"
+
+
+def window_offset(data: dict) -> timedelta | None:
+    """The UTC offset the fixture's own window is expressed in, derived
+    from ``window.start`` - never a hard-coded zone."""
+    start = _parse_iso((data.get("window") or {}).get("start"))
+    return start.utcoffset() if start is not None else None
+
+
+def parse_change_time(data: dict, value: Any) -> tuple[datetime | None, str | None]:
+    """Parse one change/commit timestamp the way the errata demand.
+
+    Returns ``(datetime, note)`` and never raises:
+
+    * aware input -> parsed unchanged, no note;
+    * naive input -> anchored to the offset of the fixture's own
+      ``window.start`` AND flagged with a note (never a silent guess);
+    * a value that does not parse -> ``(None, UNPARSEABLE_NOTE)``;
+    * an absent/empty value -> ``(None, None)`` - absence is the caller's
+      business (non-Git causes legitimately carry no commit time), not a
+      fault to report.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None, None
+    try:
+        dt = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None, UNPARSEABLE_NOTE
+    if dt.tzinfo is not None:
+        return dt, None
+    off = window_offset(data)
+    if off is None:
+        # No offset anywhere in the data to anchor a naive time: an
+        # honest gap, never a guess.
+        return None, "naive timestamp with no window offset to anchor it"
+    return (
+        dt.replace(tzinfo=timezone(off)),
+        f"naive timestamp read as {_fmt_offset(off)}",
+    )
 
 
 def _decision_time(data: dict) -> datetime | None:
@@ -68,11 +140,21 @@ def _decision_time(data: dict) -> datetime | None:
     return t
 
 
-def _age_minutes(data: dict, committed_at: Any) -> float | None:
-    t0, t1 = _parse_iso(committed_at), _decision_time(data)
-    if t0 is None or t1 is None:
-        return None
-    return (t1 - t0).total_seconds() / 60.0
+def _age_minutes(data: dict, committed_at: Any) -> tuple[float | None, str | None]:
+    """(minutes between the change and the decision time, honesty note).
+
+    The age is None whenever it cannot be PROVEN - unparseable, anchorless
+    or offset-mismatched - so callers can fail closed instead of guessing.
+    """
+    ts, note = parse_change_time(data, committed_at)
+    now = _decision_time(data)
+    if ts is None or now is None:
+        return None, note
+    if (ts.tzinfo is None) != (now.tzinfo is None):
+        return None, (
+            note or "timestamp offset mismatch between the change and the window"
+        )
+    return (now - ts).total_seconds() / 60.0, note
 
 
 def _field_identity(culprit: dict) -> tuple[str | None, str | None]:
@@ -217,35 +299,57 @@ def check_self_heal(
 def check_human_recency(
     data: dict, culprit: dict | None, *, hold_minutes: int = 30
 ) -> SafetyDecision | None:
-    """Guard 3: recent human edit or declared emergency -> approval."""
+    """Guard 3: recent human edit or declared emergency -> approval.
+
+    Fails CLOSED on unknown identity and unknown time: an author that is
+    not provably a bot/service principal counts as human, and a supplied
+    commit time whose age cannot be proven counts as human-recent -
+    approval is the safe side of both uncertainties.
+    """
     if not culprit or not culprit.get("field"):
         return None
     ctx = data.get("context") or {}
     msg = str(culprit.get("message") or culprit.get("_message") or "")
     pattern = str(ctx.get("declared_emergency_pattern") or EMERGENCY_DEFAULT)
     emergency = bool(culprit.get("is_emergency")) or bool(re.match(pattern, msg))
-    age = _age_minutes(data, culprit.get("committed_at"))
+    committed_at = culprit.get("committed_at")
+    age, ts_note = _age_minutes(data, committed_at)
+    supplied_time = isinstance(committed_at, str) and bool(committed_at.strip())
     author = culprit.get("author")
     principals = [str(p).lower() for p in (ctx.get("human_principals") or [])]
-    human = bool(author) and not _is_bot(author)
+    human = not _is_bot(
+        author
+    )  # unknown/missing author fails closed (treated as human)
+    unprovable_age = supplied_time and age is None
     recent = age is not None and 0 <= age <= hold_minutes  # inclusive boundary
-    if not (recent and human) and not emergency:
+    if not (recent and human) and not emergency and not unprovable_age:
         return None
-    bits = []
+    bits: list[str] = []
     guard = "none"
     if recent and human:
         guard = "human-recency"
+        raw_author = str(author).strip() if author else ""
+        label = raw_author or "an unknown author"
         who = (
             " (a declared human principal)" if str(author).lower() in principals else ""
         )
         bits.append(
-            f"culprit commit by {author}{who} is {age:.0f} minutes old "
+            f"culprit commit by {label}{who} is {age:.0f} minutes old "
             f"(within the {hold_minutes}-minute hold, boundary inclusive)"
         )
-    if emergency:
+    if unprovable_age:
         guard = (
-            "emergency-change" if guard == "none" else "human-recency+emergency-change"
+            "human-recency" if guard == "none" else guard + "+unprovable-commit-time"
         )
+        bits.append(
+            f"the culprit commit time {committed_at!r}: {ts_note}, so its age cannot be "
+            f"proven; treating the change as inside the {hold_minutes}-minute human hold "
+            f"(fail closed)"
+        )
+    if ts_note and age is not None:
+        bits.append(ts_note)  # the anchoring note: stated, never silently guessed
+    if emergency:
+        guard = "emergency-change" if guard == "none" else guard + "+emergency-change"
         bits.append(f"the change is a declared emergency (matches {pattern})")
     return SafetyDecision(
         HOLD,
@@ -324,20 +428,33 @@ def evaluate_safety(
         )
 
     # Default: a clean Git config culprit.
-    age = _age_minutes(data, culprit.get("committed_at"))
+    age, time_note = _age_minutes(data, culprit.get("committed_at"))
     is_part2 = isinstance(data.get("counters"), list)
     tail = f" Out-of-band note: {note}" if note else ""
+    time_tail = f" Note: {time_note}." if time_note else ""
     if is_part2:
         return SafetyDecision(
             HOLD,
             "l1-revert-pr",
             "safe field-level revert PR proposed at L1; a human confirms each GitOps step "
-            "(every R11 Git revert is L1)" + tail,
+            "(every R11 Git revert is L1)" + tail + time_tail,
+        )
+    if age is None:
+        # The change is attributed but its age cannot be proven from the
+        # record, so the human hold cannot be discharged either - fail
+        # closed instead of auto-executing on an unprovable recency.
+        return SafetyDecision(
+            HOLD,
+            "unprovable-commit-age",
+            "clean Git culprit, but its commit age cannot be proven"
+            + (f" ({time_note})" if time_note else "")
+            + f", so the {hold_minutes}-minute human hold cannot be discharged; "
+            "the rollback is only proposed and a human must approve it" + tail,
         )
     return SafetyDecision(
         AUTO,
         "none",
         f"clean Git culprit: committed {age:.0f} minutes ago (outside the {hold_minutes}-minute human hold), "
         f"no emergency declaration, no controller conflict, mesh ownership clear; executing the idempotent, "
-        f"reversible field-level rollback" + tail,
+        f"reversible field-level rollback" + tail + time_tail,
     )

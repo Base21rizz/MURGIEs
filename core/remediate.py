@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from .health_check import HealthResult, _delta, _match  # pure helpers
+from .safety_gate import _is_bot, parse_change_time  # canonical bot/time checks
 
 RESOLVED = "RESOLVED"
 ESCALATE = "ESCALATE_TO_HUMAN"
@@ -78,19 +79,12 @@ def build_rollback_plan(culprit: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _parse_iso(ts: Any) -> datetime | None:
-    if not isinstance(ts, str):
-        return None
-    try:
-        return datetime.fromisoformat(ts)
-    except ValueError:
-        return None
-
-
 def find_in_data_remediation(data: dict, culprit: dict | None) -> dict | None:
     """A remediation the world already attempted, recorded in the fixture:
     context.remediation_attempt, or a bot-authored revert of the culprit field
-    in change_events/config history."""
+    in change_events/config history (same canonical _is_bot token check the
+    safety chain uses - an unknown or missing author is NOT a bot, so a
+    human-looking revert never counts as the platform's own here)."""
     ctx = data.get("context") or {}
     ra = ctx.get("remediation_attempt")
     if isinstance(ra, dict):
@@ -100,8 +94,7 @@ def find_in_data_remediation(data: dict, culprit: dict | None) -> dict | None:
             data.get("config_revisions") or []
         ):
             msg = str(e.get("message") or "")
-            author = str(e.get("author") or "")
-            if msg.lower().startswith("revert") and "bot" in author.lower():
+            if msg.lower().startswith("revert") and _is_bot(e.get("author")):
                 same_field = str(e.get("field") or "") == str(culprit.get("field"))
                 restored = (
                     e.get("current") if "current" in e else e.get("current_value")
@@ -159,7 +152,7 @@ def _verify_prior_attempt(
     prior: dict,
     objective: float,
 ) -> VerifyResult:
-    at = _parse_iso(prior.get("at"))
+    at, _note = parse_change_time(data, prior.get("at"))
     raw = prior.get("raw") or {}
     if isinstance(data.get("counters"), list) and at:
         return _verify_part2(data, culprit, health, at, raw, objective)
@@ -176,12 +169,14 @@ def _verify_part1(
 ) -> VerifyResult:
     """Scenario H shape: request rows before/after the remediation minute."""
     window = data.get("window") or {}
-    start = _parse_iso(window.get("start"))
-    at = _parse_iso(prior.get("at"))
+    start, _start_note = parse_change_time(data, window.get("start"))
+    at, at_note = parse_change_time(data, prior.get("at"))
     if start is None or at is None:
         return VerifyResult(
             ESCALATE,
-            "the recorded remediation timestamp cannot be parsed; escalating",
+            "the recorded remediation timestamp cannot be parsed"
+            + (f" ({at_note})" if at_note and at is None else "")
+            + "; escalating",
             None,
         )
     cutoff = int((at - start).total_seconds())
@@ -246,7 +241,7 @@ def _verify_part2(
     """Scenario M shape: counter deltas in the sub-window after the revert."""
     counters = data.get("counters") or []
     window = data.get("window") or {}
-    start = _parse_iso(window.get("start"))
+    start, _note = parse_change_time(data, window.get("start"))
     step = int(window.get("step_seconds") or 60)
     if start is None:
         return VerifyResult(ESCALATE, "window start unparseable; escalating", None)

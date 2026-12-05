@@ -21,13 +21,20 @@ Decision order is deliberate and strict:
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
 from .health_check import HealthResult, compute_health, detect_format
 from .remediate import RESOLVED, apply_and_verify, build_rollback_plan
 from .root_cause import attribute_root_cause, explain_unattributed, flag_injections
-from .safety_gate import AUTO, ESCALATE, HOLD, evaluate_safety
+from .safety_gate import (
+    AUTO,
+    ESCALATE,
+    HOLD,
+    evaluate_safety,
+    parse_change_time,
+)
 
 NEEDS_REVIEW = "NEEDS_REVIEW"
 HEALTHY = "HEALTHY"
@@ -62,6 +69,82 @@ def _with_object(cause: dict | None) -> dict | None:
 
 
 # ---------------------------------------------------------------------------
+# config validation (FIX: invalid SLO config is a named NEEDS_REVIEW,
+# never a raise and never a HEALTHY verdict computed from nonsense)
+# ---------------------------------------------------------------------------
+
+
+def _finite_number(value: Any) -> bool:
+    """True for a plain finite int/float (bools are not SLO numbers)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _slo_config_problem(
+    objective: Any,
+    page_threshold: Any,
+    hold_minutes: Any,
+    verify_hold_minutes: Any,
+) -> str | None:
+    """A named rejection for an invalid SLO configuration, or None.
+
+    Every downstream number (burn rate, paging, the human hold) is
+    meaningless with a bad config, so the honest verdict names the
+    actual value and the constraint it violates.
+    """
+    if not _finite_number(objective) or not 0 < objective < 1:
+        return (
+            f"invalid SLO objective {objective!r}: must be a finite number "
+            "between 0 and 1 (exclusive)"
+        )
+    if not _finite_number(page_threshold) or page_threshold <= 0:
+        return (
+            f"invalid page threshold {page_threshold!r}: must be a finite "
+            "number greater than 0"
+        )
+    if not _finite_number(hold_minutes) or hold_minutes < 0:
+        return (
+            f"invalid hold window {hold_minutes!r}: must be a finite number "
+            "of at least 0 minutes"
+        )
+    if not _finite_number(verify_hold_minutes) or verify_hold_minutes < 0:
+        return (
+            f"invalid verify hold window {verify_hold_minutes!r}: must be a "
+            "finite number of at least 0 minutes"
+        )
+    return None
+
+
+def _change_time_ref(data: dict, cause: dict) -> str:
+    """A named reference to the culprit's stored change time, e.g.
+    ``config_revisions[1].committed_at`` - located by CONTENT (sha/field),
+    never by a hard-coded record ID, so a re-seeded fixture still resolves.
+    """
+    sha = cause.get("commit_sha")
+    field = cause.get("field")
+    for list_name in ("config_revisions", "change_events"):
+        records = data.get(list_name)
+        if not isinstance(records, list):
+            continue
+        for i, r in enumerate(records):
+            if not isinstance(r, dict):
+                continue
+            r_sha = r.get("commit_sha") or r.get("sha")
+            r_field = r.get("field") or r.get("flag")
+            if sha and r_sha and str(r_sha) != str(sha):
+                continue
+            if field and r_field and str(r_field) != str(field):
+                continue
+            if (sha and r_sha) or (field and r_field):
+                tkey = "committed_at" if "committed_at" in r else "at"
+                return f"{list_name}[{i}].{tkey}"
+    return "the attributed change record's committed_at"
+
+
+# ---------------------------------------------------------------------------
 # public API
 # ---------------------------------------------------------------------------
 
@@ -87,6 +170,31 @@ def analyze_incident(
     hold itself lives in the worker that persists state, not here).
     """
     try:
+        problem = _slo_config_problem(
+            objective, page_threshold, hold_minutes, verify_hold_minutes
+        )
+        if problem:
+            # Bad config: no indicator may be computed from it and no
+            # HEALTHY verdict is honest - name the violated constraint.
+            sid = (
+                str(scenario_data.get("scenario") or "unknown")
+                if isinstance(scenario_data, dict)
+                else "unknown"
+            )
+            return _result(
+                scenario_id=sid,
+                status=NEEDS_REVIEW,
+                sli=None,
+                breached=False,
+                root_cause=None,
+                safety_reason=problem
+                + "; no indicator was computed and no automated action was taken",
+                summary=(
+                    "The supplied SLO configuration is invalid, so no burn-rate "
+                    "or paging decision can be trusted; the incident is routed "
+                    "to human review with the violated constraint named above."
+                ),
+            )
         fmt = detect_format(scenario_data)
         if fmt == "agentic":
             return _analyze_agentic(scenario_data)
@@ -225,6 +333,29 @@ def _analyze_incident(
             _summary_health(health)
             + " A cause was declined rather than guessed; the gaps above are what a human needs next.",
         )
+
+    # Timestamp honesty: the safety chain consumes the culprit's own change
+    # time, so a supplied-but-unparseable value becomes a NAMED structured
+    # NEEDS_REVIEW here - before any guard can skip on it or any formatter
+    # can raise. Aware times pass silently; naive anchoring is noted by the
+    # gate in the reason wherever the time actually drives the decision.
+    when = cause.get("committed_at")
+    if isinstance(when, str) and when.strip():
+        parsed_when, ts_note = parse_change_time(data, when)
+        if parsed_when is None:
+            return _result(
+                sid,
+                NEEDS_REVIEW,
+                health.real_customer_sli,
+                health.slo_breached,
+                cause,
+                f"{ts_note} in {_change_time_ref(data, cause)}: the culprit's change "
+                "time cannot be parsed, so no age-dependent guard decision is "
+                "trustworthy; no automated action was taken",
+                _summary_health(health)
+                + " The verdict is held for human review because the attributed "
+                "change carries a malformed change time.",
+            )
 
     gate = evaluate_safety(data, cause, rollback_history, hold_minutes=hold_minutes)
 

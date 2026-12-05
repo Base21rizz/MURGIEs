@@ -8,6 +8,22 @@
 # ``ruff check`` stays green on the interpreter we actually run.
 target-version = "py310"
 
+# Organizer-shipped files are kept byte-pristine (the hackathon rules forbid
+# editing fixtures/, tools/ organizer scripts and starter/). Six of them
+# carry pre-existing findings (RUF007, FURB188, RUF046, PLC0206; format
+# drift) that we must not rewrite, so they are excluded from BOTH
+# ``ruff check`` and ``ruff format`` and the repo-wide gate therefore
+# reflects team-written code only. Team-written files inside those folders
+# (e.g. tools/mutation_test.py) are NOT excluded and stay fully linted.
+exclude = [
+    "tools/check_fixtures.py",
+    "tools/counters_to_openmetrics.py",
+    "tools/make_fixtures.py",
+    "tools/replay_otlp.py",
+    "starter/demo.py",
+    "starter/load_fixture.py",
+]
+
 [lint]
 # PYI034 wants ``typing.Self`` as the ``__enter__`` return type, but
 # ``typing.Self`` does not exist on Python 3.10, so the rule cannot be

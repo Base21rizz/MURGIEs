@@ -1,0 +1,60 @@
+# CHA-BAGAN OPS AI — SLO configuration placeholder (AGENTS.md §14D).
+#
+# HONEST LOADING NOTE: no code loads this file automatically. It documents
+# the shipped defaults AND the exact place each value is actually consumed.
+# Judges flip the objective through the live parameter, not this file:
+#   POST /api/analyze {"scenario": ..., "slo_objective": 0.99}
+# or the engine call core.analyze_incident(..., objective=0.99).
+
+services:
+  payments-api:
+    edge_path: true
+    measured_at: gateway-edge
+    objective: 0.999            # consumed: AnalyzeRequest.slo_objective default
+                                 #   (backend/api/main.py) and
+                                 #   core.analyze_incident(objective=0.999).
+    window_days: 30             # documented (Appendix C budget arithmetic);
+                                 #   not read from this file.
+    budgeting_method: occurrences  # occurrences | timeslices (R8). The engine
+                                 #   implements occurrences; the toggle is
+                                 #   documented, not file-loaded.
+
+# The three exclusion rules are implemented as VALUE predicates in
+# core/health_check.py (is_canary, mesh_rejected, attempt_number > 1) per
+# tests/check_cases.py; they are fixed by the statement, not configurable
+# here. Every payload reports per-rule exclusion counts.
+exclusions:
+  - { id: canary-route,          match: "is_canary == true" }
+  - { id: mesh-local-rate-limit, match: "mesh_rejected == true" }
+  - { id: retried-attempt,       match: "attempt_number > 1" }
+
+burn_rate_ladder:               # Section 5 tiers (all four paging in Part I).
+                                 #   The engine consumes ONE parameter from this
+                                 #   ladder: page_threshold (Tier-1 14.4x) via
+                                 #   core.analyze_incident(page_threshold=14.4),
+                                 #   applied to the stated window assumption
+                                 #   ("5m/last-30m window assumed representative
+                                 #   of both windows", errata #5). Tiers 2-4 are
+                                 #   documented for completeness, not loaded.
+  - { tier: 1, long: 1h, short: 5m,  factor: 14.4, action: page }
+  - { tier: 2, long: 6h, short: 30m, factor: 6,    action: page }
+  - { tier: 3, long: 1d, short: 2h,  factor: 3,     action: page }
+  - { tier: 4, long: 3d, short: 6h,  factor: 1,     action: page }
+
+safety:
+  human_change_hold_minutes: 30   # consumed: core.analyze_incident(
+                                  #   hold_minutes=30) — boundary inclusive
+                                  #   (a 30-minute-old change holds).
+  emergency_pattern: "^EMERGENCY-"  # the engine reads the pattern from each
+                                  #   scenario's context.declared_emergency_pattern
+                                  #   and falls back to this default in code;
+                                  #   not file-loaded.
+  self_heal_controllers:          # detected from the scenario's
+    - { name: argocd, path: infra/mesh, self_heal: true }   # context.controllers
+                                  #   (guard self-heal-conflict); sync_windows
+                                  #   deny windows suppress it (ADR-001).
+
+timezone:
+  store: UTC                     # history is stored UTC
+  display: "+06:00"              # rendered BST by backend/frontend formatters;
+                                  #   not file-loaded.

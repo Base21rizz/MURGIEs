@@ -1,87 +1,220 @@
-# CHA-BAGAN OPS AI
+# CHA-BAGAN OPS AI — Kolapata Pay's Incident Command Center
 
-**Agentic AI Incident Commander for a Service Mesh: AI Builders Hackathon 2026 Grand Finale challenge.**
+**Agentic AI Incident Commander for a Service Mesh** (AI Builders Hackathon
+2026, Grand Finale — primary track *Agentic AI & Autonomous Systems*, domain
+FinTech). In a Sylhet tea garden (*cha bagan*) the **sardar** runs the daily
+work while the **owner** makes the big decisions: this platform is the
+sardar — a bounded agent that measures, attributes, proposes and executes
+*inside guardrails*, always under human control. Kolapata Pay Ltd. and every
+person, service and record in it are hypothetical.
 
-Primary track: **Agentic AI & Autonomous Systems** (domain: FinTech). Build window: 24 hours of development inside the 24-hour event.
+- Statement: [`statement/CHA-BAGAN-OPS-AI-statement.pdf`](statement/CHA-BAGAN-OPS-AI-statement.pdf) — Part I + Part II (§17 takes precedence)
+- Demo script: [`docs/DEMO.md`](docs/DEMO.md) · Evidence (real command outputs): [`docs/EVIDENCE.md`](docs/EVIDENCE.md)
+- Architecture: [`docs/C4.md`](docs/C4.md) · Decisions: [`docs/adr/`](docs/adr/) (5 ADRs)
 
-Build a bounded AI agent that decides whether an SLO is actually burning, attributes the failure to a specific configuration change, proposes a safe recovery action, and refuses to act when a human or a second controller already owns the outcome, under human control and code-enforced guardrails.
+## What it is
 
-Collect → Observe → Correlate → Attribute → Decide → Remediate → Verify → Learn
+A platform that, for each shipped telemetry scenario (A–R), decides in one
+deterministic pass:
 
-**Why the name:** in a Sylhet tea garden (*cha bagan*) the sardar runs the daily work, but the owner makes the big decisions. This challenge asks for the same thing: an AI agent that operates, inside guardrails, under human control.
+1. whether the **real-customer SLO** (99.9%) is actually burning — with
+   canary/mesh-rejected/retried traffic excluded **and shown**;
+2. which configuration change caused it — object, field, previous→current
+   value, commit, author — from **mechanism and timestamps, never record
+   IDs**;
+3. whether it may act — a safety chain of named guards (repeat-fix loop,
+   self-healing controller, recent human edit, declared emergency), a
+   field-level idempotent rollback plan, and **honest verification**
+   (`RESOLVED` only on observed recovery; otherwise escalate once, never
+   loop).
 
-The company in the challenge, Kolapata Pay Ltd., and every person, service and record in it are hypothetical.
+Verdict vocabulary: `HEALTHY · NEEDS_REVIEW · HOLD_FOR_HUMAN_APPROVAL ·
+ESCALATE_TO_HUMAN · RESOLVED`, plus a plain-English `ai_summary` built
+only from verified facts. The engine never raises and never invents
+evidence, percentages or confidences.
 
-## Start here
+## Architecture
 
-1. **Read the statement:** [`statement/CHA-BAGAN-OPS-AI-statement.pdf`](statement/CHA-BAGAN-OPS-AI-statement.pdf) (or the [`.docx`](statement/CHA-BAGAN-OPS-AI-statement.docx)).
-   - **Both parts are required.** Part I (Sections 1-16, Appendices A-D) and Part II (Sections 17-21). The complete build is **R1-R17** on scenarios **A-R**.
-   - Part II takes precedence where Part I calls R1-R6 the whole build.
-2. **Load a fixture:** `python starter/load_fixture.py A`
-   - See the workflow's shape: `python starter/demo.py A` (a demo, not a solution)
-3. **Follow "Your first hour"** in statement Section 4.6 and the [starter kit](starter/README.md).
-4. **Work in your own team repository.** The rules require a dedicated repository with commits made during the event. Copy `fixtures/` (or regenerate it) into your repository; do not open pull requests here.
+**Pipeline (8 stages):** Collect → Observe → Correlate → Attribute →
+Decide → Remediate → Verify → Learn — implemented across three hexagonal
+layers:
 
-**Everything is free and runs on your own laptops** (statement Section 1: no organizer-hosted service, simulator or paid API is required): a local open-weight model or a provider's free tier, Docker, and open-source tools only. No paid service, cloud account or real cluster is needed. Python 3.10+ runs everything in `tools/` and `starter/` with the standard library only.
+| Layer | Path | Role |
+|---|---|---|
+| Domain (pure) | `core/` | `analyze_incident(...)` → the 7-field verdict; 5 code guardrails (`core/guardrails.py`). **Standard library only** — the boundary is *enforced* by `tests/test_architecture.py` (forbidden imports, no scenario-ID literals). See [ADR-003](docs/adr/ADR-003-hexagonal-pure-core.md). |
+| Adapters | `backend/adapters/` | `sqlite_store.py` (SQLite-WAL event/idempotency store — [ADR-004](docs/adr/ADR-004-sqlite-wal-event-store-and-idempotency.md)); `llm_summarizer.py` (optional Gemini BYOK, rules fallback offline). |
+| Application | `backend/api/`, `backend/worker/` | FastAPI surface (§12 action API, L0–L3 + kill switch) + a **synchronous per-request worker** that calls the core in-process ([ADR-005](docs/adr/ADR-005-lb-and-worker-choice.md)). |
+| UI | `frontend/` | React 19 + Vite + Tailwind command center (scenario loader, SLI/burn/exclusion cards, root cause, safety gate, history, L0–L3 switch, Kill Switch). |
 
-## Repository layout
+Ports: the domain's port surface is the documented function/dataclass
+contract consumed by backend and tests (no `domain/ports.py` file — honest
+deviation from the rulebook, noted in ADR-003).
 
-| Path | What it is |
-|---|---|
-| `statement/` | The final problem statement: `.docx` and a rendered `.pdf` |
-| `fixtures/scenario-A…H.compact.json` | Part I fixtures in the shipped compact form (Appendix A.2); counts match Appendix A.3 |
-| `fixtures/corrected/` | A-H on the corrected readings of Section 17 (Part II uses these) |
-| `fixtures/advanced/scenario-I…Q.json` | Part II scenarios: 72 h of 1-minute counters, OTLP traces and logs, change events from all four sources |
-| `fixtures/advanced/variants/` | HTTP/2, ambient waypoint, missing stats, partial and full outlier ejection, latency queueing, three GitOps hazards, authorship ambiguity |
-| `fixtures/agentic/llm-faults.json` | Scenario R: faulty model outputs for your Reasoning fault adapter |
-| `tools/make_fixtures.py` | Generator for all fixtures; deterministic per `--seed` |
-| `tools/check_fixtures.py` | Checks every fixture against the statement |
-| `tools/replay_otlp.py` | Sends a scenario's or variant's traces and logs to an OpenTelemetry Collector (`--split` for the R7 fault) |
-| `tools/counters_to_openmetrics.py` | Converts 72 h counters to OpenMetrics for Prometheus backfill |
-| `starter/` | Fixture loader and configuration templates for SLOs (`slo.example.yaml`) and the agent (`agent.example.yaml`). A starting point, not a solution |
-| `stack/` | Free telemetry stack: Collector, Prometheus, Loki, Tempo, Grafana ([README](stack/README.md)) |
-| `stack/faults/` | R7 pipeline faults: second Collector replica, Collector outage script |
-| `stack/lb/` | R17 template: nginx in front of two platform API instances |
-| `diagrams/` | Editable Excalidraw sources and the render pipeline for Figures 8-11 ([README](diagrams/README.md)) |
-| `docs/FIXTURE_FORMAT.md` | Field-by-field description of every fixture |
-| `docs/API.md` | Suggested API for your platform, error handling, and model access (no organiser API is provided) |
-| `docs/SUBMISSION.md` | How to submit (team submission form) |
-| `examples/api/` | Worked request bodies from statement Section 12 |
-| `tests/` | Acceptance test cases for A-H (with corrected values) and I-R, and a checker |
-| `.env.example` | Placeholder settings for a model provider; copy to `.env`, never commit it |
-
-## Requirements and the data for each
-
-| Requirement | Data and tools in this repository |
-|---|---|
-| R1-R6 (Part I) | `fixtures/scenario-A…H` and `fixtures/corrected/` |
-| R7 Collect | `advanced/*.json` → `tools/replay_otlp.py`; faults in `stack/faults/` |
-| R8 Observe | 72 h counters (tiers, reset, gap, latency buckets, merchant `M-1007`, `/v1/payments/payout`); `variants/latency-queueing.json` |
-| R9 Correlate | OTLP traces and logs (trace IDs, mixed attribute names, a label mismatch, orphan CLIENT spans); the stack for LogQL and TraceQL |
-| R10 Attribute | `response_flags` × `reporter` counters; variants; change events from git, gitops, k8s_audit, feature_flag |
-| R11 Remediate | `variants/gitops-revert-conflict`, `gitops-sync-window`, `gitops-flux-slow`; scenario M |
-| R12 Verify | Scenario M (cause removed, symptom persists) |
-| R13, R14 | Your platform's own telemetry; calibration on A-H (answers are in the statement) and I-Q |
-| R15 Agent and human in the loop | Any scenario; `starter/config/agent.example.yaml` (autonomy levels, approvals, kill switch) |
-| R16 Guardrails | Scenario Q (`advanced/scenario-Q.json`, prompt injection) and R (`agentic/llm-faults.json`) |
-| R17 Load balancer | `stack/lb/nginx.conf` template |
-
-Where Section 17 corrects a Part I number, the Part I fixture keeps the original value and adds an `errata` note; `fixtures/corrected/` holds the corrected version.
-
-Judges may run `tools/make_fixtures.py` with another seed and rename identifiers. **Do not hard-code outcomes for record IDs.**
-
-## Not in this repository
-
-- **A reference solution.** It is kept separate from the student material.
-- **Ground truth for calibration scoring.** It is held by the organisers. Because the generator is public, judges should use a fresh `--seed`.
-- **The official hackathon rulebook.** Section 15 of the statement gives the deliverables and submission procedure; the organisers' rulebook governs conduct and evaluation.
-
-## Verifying the repository
+## Setup
 
 ```bash
-python tools/check_fixtures.py                              # every check should PASS
-python tests/check_cases.py                                 # test cases agree with the fixtures
-python tools/make_fixtures.py --out /tmp/regen && diff -r fixtures /tmp/regen   # reproducible
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.txt   # Windows Git Bash; posix: .venv/bin/python
+cd frontend && npm install
 ```
 
-The same checks run in CI on every push (`.github/workflows/fixtures.yml`).
+## Start commands
+
+```bash
+# two API instances (R17) — the store is shared, SQLite WAL
+.venv/Scripts/python.exe -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8001
+.venv/Scripts/python.exe -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8002
+
+# frontend (talks to http://localhost:8000 by default; override with VITE_API_BASE_URL,
+# or front 8001/8002 with the template in stack/lb/nginx.conf — passive checks, see ADR-005)
+cd frontend && npm run dev
+
+# single-instance quick start (what the demo UI uses):
+.venv/Scripts/python.exe -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8000
+```
+
+There is **no daemon worker** to start: `backend/worker/runner.py` is a
+synchronous per-request library (see Limitations).
+
+## Environment variables (all optional; `.env.example` has placeholders only)
+
+| Variable | Effect |
+|---|---|
+| `GEMINI_API_KEY` | optional Gemini BYOK for the Sardar summary; **without any key the platform is fully functional on the deterministic rules path** and every payload reports `llm_mode: "rules_fallback"`. |
+| `X-API-Key` / `Authorization: Bearer` | per-request BYOK alternatives (never stored or echoed). |
+| `LLM_BASE_URL`, `LLM_MODEL` | override the provider default (`gemini-3.5-flash-lite`). |
+| `CHABAGAN_DB_PATH` / `DATABASE_URL` | SQLite location — defaults to the **system temp dir**, never inside the repo. |
+| `GROQ_API_KEY` | **ignored — Groq is not supported** (by design; `gsk_…` keys stay on the rules path). |
+
+## Seed / reset
+
+```bash
+.venv/Scripts/python.exe scripts/seed_reset.py   # fresh WAL DB (busy_timeout=5000) in the temp dir,
+                                                 # registers all fixtures; run between full pytest passes
+```
+
+## Demo roles & the custom-scenario lab
+
+The demo ([`docs/DEMO.md`](docs/DEMO.md)) exercises one human playing three
+roles: **the approver** (Scenario A holds for a named human; L2 actions
+wait), **the SLO owner** (the objective is a live parameter, not a
+constant), and **the chaos operator** (kills an instance; the survivor
+serves).
+
+The **Scenario Builder / Custom Lab** is an API, not a UI (Limitations):
+the stateless `POST /api/analyze` takes any fixture-shaped document plus
+`slo_objective` and `rollback_history`:
+
+```bash
+curl -X POST http://localhost:8000/api/analyze -H "Content-Type: application/json" \
+  -d '{"scenario": {…fixture-shaped document…}, "slo_objective": 0.999}'
+```
+
+Confirmed lab moves (outputs in EVIDENCE §5–6): age the culprit commit to
+40 minutes → the human hold **releases**; empty/missing author → **fails
+closed** to a hold; `EMERGENCY-` prefix → declared-emergency hold; raise the
+objective above the measured SLI → `slo_breached` flips without any code
+change; plant the Q injection → flagged as evidence, verdict unchanged.
+`POST /api/scenarios/run-custom` runs any registered scenario id with BYOK.
+
+## AI approach
+
+**Bounded agent, rules-first.** All verdicts come from the deterministic
+core; the LLM (optional Gemini) only dresses the verified decision in a
+"Sardar Summary" and is fenced: untrusted telemetry is wrapped in
+`<untrusted_telemetry_data>` delimiters and HTML-escaped; model claims of
+resolution are dropped unless the verified decision agrees. Five
+**code-enforced** guardrails (never prompts — [ADR-002](docs/adr/ADR-002-guardrails-enforced-in-code-outside-the-model.md)):
+Input (injections flagged as evidence), Tool (allowlist), Output (schema +
+real evidence IDs, no invented probabilities), Policy (safety chain; no
+model output raises autonomy), Budget (steps/tools/identical-plans/actions
+caps — a repeated plan stops the agent and escalates with the trajectory).
+Autonomy L0–L3 with a DB-backed **kill switch** (L0 refuses every mutation,
+all reads stay alive).
+
+## Test commands
+
+```bash
+.venv/Scripts/python.exe scripts/seed_reset.py
+.venv/Scripts/python.exe -m pytest -q               # 171 passed, 1 failed (see below + EVIDENCE §1)
+.venv/Scripts/python.exe tests/run_all.py          # 191/191 scenario checks, LIVE mode
+.venv/Scripts/python.exe tools/mutation_test.py    # 153/153 mutation checks
+.venv/Scripts/python.exe scripts/chaos_kill.py      # two-instance kill drill — DRILL PASSED
+.venv/Scripts/python.exe backend/api/smoke_test.py  # 91 checks, 16 endpoints
+.venv/Scripts/python.exe tools/check_fixtures.py    # organizer checks
+.venv/Scripts/python.exe tests/check_cases.py       # organizer checks
+.venv/Scripts/python.exe -m ruff check .            # all green (organizer files scoped out, see ruff.toml)
+.venv/Scripts/python.exe -m ruff format --check .
+cd frontend && npm run build                        # exit 0
+```
+
+## Dependencies & attribution (every package)
+
+**Python (pinned in [`requirements.txt`](requirements.txt)):**
+
+| Package | Version | Used for |
+|---|---|---|
+| fastapi | 0.162.5 | HTTP surface (`backend/api`) — native telemetry shim disabled (compat bug with opentelemetry-api 1.46; documented in code) |
+| uvicorn | 0.54.0 | ASGI server (two instances + quick start) |
+| httpx | 0.29.0 | FastAPI `TestClient` backing (smoke + §12 tests) |
+| pydantic | 2.14.4 | request/response models and validation (§12 schema step) |
+| pytest | 9.2.0 | all test suites |
+| ruff | 0.17.6 | lint + format gate |
+
+`core/` uses **only the Python standard library** (enforced by
+`tests/test_architecture.py`). The LLM call uses stdlib `urllib` — **no
+provider SDK** (no `google-genai`, no `groq` package) — and no
+OpenTelemetry SDK is required to run the platform.
+
+**Frontend (pinned in [`frontend/package.json`](frontend/package.json) /
+`package-lock.json`):** runtime — react 19, react-dom 19, lucide-react
+0.468 (icons), three 0.187 (the ChromeRibbons canvas); dev —
+vite 6, @vitejs/plugin-react, typescript ~5.7, tailwindcss 3.4 +
+postcss 8 + autoprefixer 10, @types/react, @types/react-dom, @types/three.
+All are MIT/Apache-licensed open source; no shadcn/ui or Recharts
+(see Limitations).
+
+## Team lanes
+
+| Member | Branch | Lane |
+|---|---|---|
+| Person 1 | `feat/person1-core` | pure `core/` engine, guardrails, docs |
+| Person 2 | `feat/person2-tests` | `tests/`, `scripts/` (suites, chaos drill, mutation tester handoff) |
+| Person 3 | `feat/person3-backend` | `backend/` (api, worker, adapters) |
+| Person 4 | `feat/person4-frontend` | `frontend/` (theme, cards, autonomy/kill-switch UI) |
+
+Integration branch: `qa/code-freeze`; final state merged to `main`.
+
+## Honest limitations (code freeze, 5 Dec 2026, 08:00 +06:00)
+
+1. **One failing test on Python 3.10:** `test_z_suffix_timestamp_decides_like_the_offset_spelling`
+   — `core/safety_gate.py` parses change times with `fromisoformat`, which
+   rejects `Z`-suffix spellings on 3.10 (the engine answers the honest
+   `NEEDS_REVIEW` instead of the equivalent hold; 3.11+/CI 3.12 pass). One-line
+   fix (`Z` → `+00:00`) queued for the core lane; everything else in the
+   suite passes (171/172 locally; EVIDENCE §1).
+2. **No daemon worker.** The worker is a synchronous per-request library;
+   no outbox consumer loop, no background reconciliation (ADR-005). The
+   §14D outbox/idempotency tables exist and the replay contract is tested.
+3. **No Scenario Builder UI.** The custom lab is `POST /api/analyze` /
+   `run-custom` only; the frontend has no builder panel.
+4. **No role switcher UI** (SRE/Platform/Owner/Manager) and **no Recharts**
+   charts — the UI shows the §7 contract via custom cards and a three.js
+   canvas instead.
+5. **Load balancer not Docker-exercised.** `stack/lb/nginx.conf` ships as a
+   template (passive checks only; active checks would need HAProxy/Traefik).
+   The two-instance survival property is proven by `scripts/chaos_kill.py`.
+6. **No `agent/` daemon-style bounded agent loop** and **R13 live OTel
+   self-telemetry is not wired** (the platform's own SLO / dead-man's
+   switch / 14B alerts are not emitted in this build); guardrails and the
+   R replay are exercised as libraries and tests.
+7. **Groq unsupported by design** (keys ignored); the LLM is optional and
+   Gemini-only via BYOK.
+8. **DB is ephemeral by default** (system temp dir) — demos that need
+   persistence must set `CHABAGAN_DB_PATH`.
+
+## Freeze record
+
+- Frozen **code** state: `258494a` (every EVIDENCE claim was produced against it)
+- Freeze documentation commit: `2f555d0`
+- Closing commit + **`freeze-final`** tag: see `git describe --tags` on `main`

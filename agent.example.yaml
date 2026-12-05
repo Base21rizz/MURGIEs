@@ -1,0 +1,50 @@
+# CHA-BAGAN OPS AI — agent configuration placeholder (AGENTS.md §14D).
+#
+# HONEST LOADING NOTE: the guardrails are enforced by CODE
+# (core/guardrails.py — see ADR-002), never by this file or by a prompt.
+# This file documents the shipped defaults and where each is consumed.
+
+reasoning:
+  # rules | llm | fault. The engine classifies structurally and always
+  # produces the 7-field verdict itself; "fault" replays
+  # fixtures/agentic/llm-faults.json (Scenario R) through the guardrails.
+  adapter: rules
+  llm:
+    # OPTIONAL and Gemini-only BYOK. Keys come from the environment
+    # (.env.example), NOT from this file: GEMINI_API_KEY, or a per-request
+    # X-API-Key / Authorization: Bearer header. LLM_BASE_URL / LLM_MODEL
+    # override the provider default. Groq is NOT supported: GROQ_API_KEY
+    # and gsk_... keys are ignored (rules path stays on).
+    # Every payload reports the honest mode: llm_mode: llm | rules_fallback.
+    provider: gemini
+    model: gemini-3.5-flash-lite   # consumed: backend/adapters/
+                                   #   llm_summarizer.py default; overridable
+                                   #   per request via AnalyzeRequest.model.
+
+autonomy:                         # consumed: POST /api/autonomy (DB-backed
+  default: L1                     #   platform_state — both API instances see
+                                  #   it). L0 == kill switch: every incident
+                                  #   mutation is refused (409, guard named)
+                                  #   while all GETs stay readable.
+  per_action:                     # enforced in the §12 action route:
+    open_revert_pr: L1            #   propose; human confirms each Git step
+    roll_back: L2                 #   approval required (409 approval_required)
+    retry_with_backoff: L3        #   safe, idempotent: executes
+    refresh: L3
+    circuit_break_single_route: L3
+    quarantine: L2
+
+tools:                            # the Tool guardrail allowlist, enforced in
+  read:    [query_metrics, query_logs, get_trace, list_changes, get_revision]
+  propose: [propose_attribution, propose_plan, ask_operator]
+  write:   [open_revert_pr, apply_simulated_action]   # dry_run + idempotency
+                                                      # key required; anything
+                                                      # else is refused (LLM-F3).
+
+budgets:                          # consumed: core/guardrails.check(budget=...)
+  max_agent_steps: 12             #   defaults, mirrored in
+  max_tool_calls: 30              #   fixtures/agentic/llm-faults.json
+  max_tokens: 60000               #   default_budget_example. Repeated
+  max_wall_clock_seconds: 300     #   identical plans beyond 2 stop the agent
+  max_identical_plans: 2          #   and escalate with the trajectory
+  max_actions_per_hour: 3         #   (LLM-F5.1..F5.5).

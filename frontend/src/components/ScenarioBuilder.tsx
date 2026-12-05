@@ -142,9 +142,12 @@ function DecisionCard({ title, run }: { title: string; run: IncidentResult | nul
 export function ScenarioBuilder({
   scenarios,
   onAnalyzed,
+  onOpenDashboard,
 }: {
   scenarios: ReadonlyArray<ScenarioSummary>;
   onAnalyzed: (result: IncidentResult) => void;
+  /** Switches to the Main Dashboard after Analyze so the judge sees the decision there. */
+  onOpenDashboard: () => void;
 }) {
   const [baseDoc, setBaseDoc] = useState<Record<string, unknown> | null>(null);
   const [sourceName, setSourceName] = useState('');
@@ -335,6 +338,7 @@ export function ScenarioBuilder({
     if (!result) return;
     setEditedRun(result);
     onAnalyzed(result);
+    onOpenDashboard(); // jump to the Main Dashboard to see the decision
     const cause = result.root_cause;
     setKnownField(cause && typeof cause.field === 'string' && cause.field ? cause.field : null);
 
@@ -364,7 +368,7 @@ export function ScenarioBuilder({
       rename: { expected: 'renamed tokens carried through', matched: status.length > 0 },
     };
     setControlState(controlMarks);
-  }, [workingDoc, objectiveInput, pageThresholdInput, ageMinutes, author, onAnalyzed, runAnalyze]);
+  }, [workingDoc, objectiveInput, pageThresholdInput, ageMinutes, author, onAnalyzed, onOpenDashboard, runAnalyze]);
 
   const decisionHeld = originalRun && editedRun
     ? originalRun.status === editedRun.status && originalRun.safety_reason === editedRun.safety_reason

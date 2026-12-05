@@ -420,7 +420,7 @@ export default function App() {
             {pageError && <ErrorBanner message={pageError.message} retryLabel={pageError.source === 'run' ? 'Retry analysis' : 'Retry connection'} onRetry={() => void (pageError.source === 'run' ? runAnalysis() : loadScenarios())} onDismiss={() => setPageError(null)} />}
 
             {view === 'builder' ? (
-              <ScenarioBuilder scenarios={scenarios} onAnalyzed={setResult} />
+              <ScenarioBuilder scenarios={scenarios} onAnalyzed={setResult} onOpenDashboard={() => setView('ops')} />
             ) : (
               <>
             {/* Top part — operational telemetry hero carousel */}            <CardCarousel

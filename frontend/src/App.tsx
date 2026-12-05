@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   LoaderCircle,
   Play,
 } from 'lucide-react';
 import { opsApi } from './services/opsApi';
+import { armAudio, playTangleSound } from './services/alarmSounds';
 import type { AutonomyLevel, HistoryEntry, IncidentResult, ScenarioSummary } from './services/opsApi';
 import { AnalysisSkeleton } from './components/AnalysisSkeleton';
 import { AutonomyControl, KillSwitchButton } from './components/AutonomyControl';
@@ -266,6 +267,7 @@ export default function App() {
   const engageKillSwitch = useCallback(() => {
     setKillSwitch(true);
     setAutonomy('L0');
+    playTangleSound('hazard');
     void opsApi.triggerKillSwitch().catch(() => undefined);
   }, []);
 
@@ -323,6 +325,26 @@ export default function App() {
   }, [refreshHistory, running, selectedId]);
 
   const visualState = getVisualState(result, running);
+
+  // Rope-tension alarm: fires when a tangle starts (entering incident) or escalates (hazard).
+  const prevStateRef = useRef(visualState);
+  useEffect(() => {
+    const previous = prevStateRef.current;
+    prevStateRef.current = visualState;
+    if (visualState === previous) return;
+    if (visualState === 'hazard' && previous !== 'hazard') playTangleSound('hazard');
+    else if (visualState === 'incident' && previous !== 'incident') playTangleSound('incident');
+  }, [visualState]);
+
+  // Audio contexts only run after a user gesture — arm on the first interaction.
+  useEffect(() => {
+    window.addEventListener('pointerdown', armAudio, { once: true });
+    window.addEventListener('keydown', armAudio, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', armAudio);
+      window.removeEventListener('keydown', armAudio);
+    };
+  }, []);
 
   // After the resolved hold period (2s), settle the ambient emerald glow back to pure chrome.
   useEffect(() => {

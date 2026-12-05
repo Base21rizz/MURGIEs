@@ -76,6 +76,8 @@ from __future__ import annotations
 import os
 import re
 import sys
+import tempfile
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -419,6 +421,21 @@ class RunCustomScenarioRequest(RunScenarioRequest):
     scenario_id: str = Field(min_length=1, max_length=16)
 
 
+class AnalyzeRequest(BaseModel):
+    """Body for ``POST /api/analyze`` — the scenario builder (U2).
+
+    ``scenario`` is the FULL caller-provided scenario doc (edited in the
+    browser); it is never read from ``fixtures/`` nor written to disk.
+    ``objective`` is the SLO objective on the open interval (0, 1) and
+    ``page_threshold`` the burn-rate paging threshold; both are optional
+    engine overrides.
+    """
+
+    scenario: dict[str, Any]
+    objective: float | None = Field(None, gt=0, lt=1)
+    page_threshold: float | None = Field(None, gt=0)
+
+
 def _request_llm_credentials(
     x_api_key: str | None,
     authorization: str | None,
@@ -638,6 +655,42 @@ def create_app() -> FastAPI:
         return _run_and_respond(
             body.scenario_id, llm_api_key=llm_api_key, llm_model=llm_model
         )
+
+    @app.post("/api/analyze", tags=["scenario-builder"])
+    def analyze_endpoint(body: AnalyzeRequest) -> Any:
+        """U2: analyze a caller-provided scenario document end to end.
+
+        Identical decision contract to the fixture run endpoint, but the doc
+        arrives in the request (the scenario builder edits a deep copy in the
+        browser). The run uses an isolated throwaway SQLite store so judge
+        experiments never pollute demo history or the repeat-fix guard.
+        """
+        doc = body.scenario
+        raw_id = str(doc.get("scenario") or "CUSTOM")
+        scenario_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_id)[:16] or "CUSTOM"
+        db_path = str(Path(tempfile.gettempdir()) / f"analyze-{uuid.uuid4().hex}.db")
+        try:
+            report = run_scenario(
+                scenario_id,
+                db_path=db_path,
+                fixture_doc=doc,
+                objective=body.objective,
+                page_threshold=body.page_threshold,
+            )
+        except Exception as exc:  # noqa: BLE001 - translate any failure to HTTP
+            return _error_response(
+                500,
+                "analyze_failed",
+                "the scenario analyzer raised an unexpected error",
+                f"{type(exc).__name__}: {exc}",
+            )
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    Path(db_path + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return build_incident_payload(report)
 
     @app.get("/api/llm/status", tags=["system"])
     def llm_status_endpoint() -> dict[str, Any]:

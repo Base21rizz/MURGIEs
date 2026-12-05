@@ -447,7 +447,9 @@ def _import_optional(module_name: str) -> Any | None:
 
 
 def _invoke_optional(
-    candidate: Any, fixture: Mapping[str, Any], rollback_history: list | None = None,
+    candidate: Any,
+    fixture: Mapping[str, Any],
+    rollback_history: list | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> Any | None:
     """Call a collaborator, treating any failure as 'not available'.
@@ -475,8 +477,11 @@ def _invoke_optional(
 
 
 def _call_core(
-    fixture: Mapping[str, Any], rollback_history: list | None, *,
-    objective: float | None = None, page_threshold: float | None = None,
+    fixture: Mapping[str, Any],
+    rollback_history: list | None,
+    *,
+    objective: float | None = None,
+    page_threshold: float | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Call the core engine when one is present, else return ``(None, None)``.
 
@@ -817,7 +822,11 @@ def run_scenario(
         ``details`` and the persisted ``run_id`` (``None`` when storage failed).
     """
     if isinstance(fixture_doc, Mapping) and fixture_doc:
-        fixture, fixture_path, error = dict(fixture_doc), Path("<caller-provided>"), None
+        fixture, fixture_path, error = (
+            dict(fixture_doc),
+            Path("<caller-provided>"),
+            None,
+        )
     else:
         fixture, fixture_path, error = load_fixture(scenario_id)
     safe_id = scenario_id.strip() if isinstance(scenario_id, str) else str(scenario_id)

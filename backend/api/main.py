@@ -93,13 +93,9 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from backend.adapters.llm_summarizer import (
-    detective_briefing,
-)
-from backend.adapters.llm_summarizer import (
     llm_status as llm_provider_status,
 )
 from backend.adapters.sqlite_store import SqliteStore
-from backend.worker.detective import compute_confidence, correlate_evidence
 from backend.worker.runner import load_fixture, run_scenario
 
 _FIXTURES_DIR = _REPO_ROOT / "fixtures"

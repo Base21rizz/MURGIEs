@@ -447,36 +447,50 @@ def _import_optional(module_name: str) -> Any | None:
 
 
 def _invoke_optional(
-    candidate: Any, fixture: Mapping[str, Any], rollback_history: list | None = None
+    candidate: Any, fixture: Mapping[str, Any], rollback_history: list | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> Any | None:
     """Call a collaborator, treating any failure as 'not available'.
 
     ``analyze_incident`` accepts the platform's rollback history as its second
-    argument; a candidate without that parameter (legacy names) is retried
-    single-argument.
+    argument and optional SLO config keyword arguments; a candidate without
+    those parameters (legacy names) is retried without them.
     """
-    try:
-        if rollback_history:
-            return candidate(dict(fixture), rollback_history)
-        return candidate(dict(fixture))
-    except TypeError:
+    kwargs: dict[str, Any] = dict(extra or {})
+    attempts: list[tuple[list[Any], dict[str, Any]]] = []
+    if rollback_history:
+        attempts.append(([dict(fixture), rollback_history], kwargs))
+    attempts.append(([dict(fixture)], kwargs))
+    if kwargs:
+        # Legacy single-argument candidates: retry without the config kwargs.
+        attempts.append(([dict(fixture)], {}))
+    for args, call_kwargs in attempts:
         try:
-            return candidate(dict(fixture))
+            return candidate(*args, **call_kwargs)
+        except TypeError:
+            continue
         except Exception:  # noqa: BLE001 - a broken core must not break the worker
             return None
-    except Exception:  # noqa: BLE001 - a broken core must not break the worker
-        return None
+    return None
 
 
 def _call_core(
-    fixture: Mapping[str, Any], rollback_history: list | None
+    fixture: Mapping[str, Any], rollback_history: list | None, *,
+    objective: float | None = None, page_threshold: float | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Call the core engine when one is present, else return ``(None, None)``.
 
     ``analyze_incident`` is tried first (with the recorded rollback history so
     its repeat-fix guard can fire); the legacy ``analyze_scenario`` /
-    ``run_scenario`` names remain as single-argument fallbacks.
+    ``run_scenario`` names remain as single-argument fallbacks. When the
+    caller supplies SLO config overrides they are forwarded to candidates
+    whose signature accepts them (never to legacy single-argument names).
     """
+    extra: dict[str, Any] = {}
+    if objective is not None:
+        extra["objective"] = objective
+    if page_threshold is not None:
+        extra["page_threshold"] = page_threshold
     for module_name, attribute in _CORE_CANDIDATES:
         module = _import_optional(module_name)
         if module is None:
@@ -484,7 +498,7 @@ def _call_core(
         candidate = getattr(module, attribute, None)
         if not callable(candidate):
             continue
-        output = _invoke_optional(candidate, fixture, rollback_history)
+        output = _invoke_optional(candidate, fixture, rollback_history, extra)
         if isinstance(output, Mapping) and _text(output.get("status")):
             return dict(output), f"{module_name}.{attribute}"
     return None, None
@@ -762,6 +776,9 @@ def run_scenario(
     *,
     llm_api_key: str | None = None,
     llm_model: str | None = None,
+    fixture_doc: Mapping[str, Any] | None = None,
+    objective: float | None = None,
+    page_threshold: float | None = None,
 ) -> dict[str, Any]:
     """Run one scenario end to end and return the persisted decision dict.
 
@@ -785,6 +802,13 @@ def run_scenario(
             briefing request; never stored in the decision, the database or
             any log line.
         llm_model: Optional per-request model override.
+        fixture_doc: Optional caller-provided fixture (the scenario-builder
+            analyze path). When given it is used INSTEAD of loading a file
+            from ``fixtures/``; the doc is never written to disk.
+        objective: Optional SLO objective override (0 < o < 1) threaded to
+            the core engine; the engine default applies when ``None``.
+        page_threshold: Optional burn-rate paging threshold override; the
+            engine default applies when ``None``.
 
     Returns:
         The decision with ``scenario_id``, ``status``, ``real_customer_sli``,
@@ -792,7 +816,10 @@ def run_scenario(
         ``confidence``, ``connected_dots``, ``recommended_solution``,
         ``details`` and the persisted ``run_id`` (``None`` when storage failed).
     """
-    fixture, fixture_path, error = load_fixture(scenario_id)
+    if isinstance(fixture_doc, Mapping) and fixture_doc:
+        fixture, fixture_path, error = dict(fixture_doc), Path("<caller-provided>"), None
+    else:
+        fixture, fixture_path, error = load_fixture(scenario_id)
     safe_id = scenario_id.strip() if isinstance(scenario_id, str) else str(scenario_id)
 
     # Storage and rollback history come first: the engine's repeat-fix guard
@@ -829,7 +856,12 @@ def run_scenario(
             # engine turns it into NO_DATA.
             stats_error = str(exc)
 
-        core_output, core_adapter = _call_core(fixture, rollback_history)
+        core_output, core_adapter = _call_core(
+            fixture,
+            rollback_history,
+            objective=objective,
+            page_threshold=page_threshold,
+        )
         if core_output is not None:
             used_core = True
             adapter = core_adapter or "core"

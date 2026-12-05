@@ -76,6 +76,8 @@ from __future__ import annotations
 import os
 import re
 import sys
+import tempfile
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -99,7 +101,6 @@ from backend.adapters.llm_summarizer import (
 from backend.adapters.sqlite_store import SqliteStore
 from backend.worker.detective import compute_confidence, correlate_evidence
 from backend.worker.runner import run_scenario
-from core import analyze_incident
 
 _FIXTURES_DIR = _REPO_ROOT / "fixtures"
 #: Any single letter A-Z qualifies as a scenario id.  New scenario files added
@@ -387,7 +388,9 @@ class AnalyzeRequest(BaseModel):
     """
 
     scenario: dict[str, Any] = Field(default_factory=dict)
-    slo_objective: float = Field(0.999, gt=0.0, le=1.0)
+    slo_objective: float | None = Field(None, gt=0.0, le=1.0)
+    objective: float | None = Field(None, gt=0.0, lt=1.0)
+    page_threshold: float | None = Field(None, gt=0)
     rollback_history: list[dict[str, Any]] | None = None
     api_key: str | None = Field(None, min_length=1, max_length=1024)
     model: str | None = Field(None, min_length=1, max_length=128)
@@ -682,12 +685,7 @@ def create_app() -> FastAPI:
             body.scenario_id, llm_api_key=llm_api_key, llm_model=llm_model
         )
 
-    @app.get("/api/llm/status", tags=["system"])
-    def llm_status_endpoint() -> dict[str, Any]:
-        """Provider availability + BYOK support; never exposes key material."""
-        return llm_provider_status()
-
-    @app.post("/api/analyze", tags=["analysis"])
+    @app.post("/api/analyze", tags=["analysis", "scenario-builder"])
     def analyze_endpoint(
         body: AnalyzeRequest,
         x_api_key: str | None = Header(
@@ -700,54 +698,56 @@ def create_app() -> FastAPI:
             description='Optional "Authorization: Bearer <key>" (BYOK)',
         ),
     ) -> Any:
-        """Analyze a raw scenario payload with the core engine (rules path).
+        """Analyze a caller-provided scenario document end to end (U2 builder).
 
-        The engine never raises: an unrecognised payload returns
-        ``status: NEEDS_REVIEW`` with the reason instead of a 5xx.  The
+        Identical decision contract to the fixture run endpoint, but the doc
+        arrives in the request (the scenario builder edits a deep copy in the
+        browser) and the run uses an isolated throwaway SQLite store so judge
+        experiments never pollute demo history or the repeat-fix guard. The
         detective briefing runs with BYOK/server credentials and its outcome
         is reported honestly as ``llm_mode`` (``"llm"`` or
         ``"rules_fallback"``) plus a one-line ``llm_reason`` that never
         contains key material.
         """
-        try:
-            decision = analyze_incident(
-                body.scenario, body.rollback_history, objective=body.slo_objective
-            )
-        except Exception as exc:  # noqa: BLE001 - engine contract says never, stay safe
-            return _error_response(
-                500,
-                "analyze_failed",
-                "the core engine raised an unexpected error",
-                f"{type(exc).__name__}: {exc}",
-            )
+        doc = body.scenario
+        raw_id = str(doc.get("scenario") or "CUSTOM")
+        scenario_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_id)[:16] or "CUSTOM"
+        # SLO override: ``objective`` (strict open interval) wins over the
+        # engine-compatible ``slo_objective``; engine defaults apply otherwise.
+        objective = body.objective if body.objective is not None else body.slo_objective
         llm_api_key, llm_model = _request_llm_credentials(
             x_api_key, authorization, body
         )
-        briefing: Mapping[str, Any] = {}
+        db_path = str(Path(tempfile.gettempdir()) / f"analyze-{uuid.uuid4().hex}.db")
         try:
-            evidence = correlate_evidence(body.scenario, body.rollback_history)
-            confidence = compute_confidence(evidence, decision)
-            briefing = detective_briefing(
-                decision,
-                evidence,
-                confidence,
-                api_key=llm_api_key,
-                model=llm_model,
+            report = run_scenario(
+                scenario_id,
+                db_path=db_path,
+                llm_api_key=llm_api_key,
+                llm_model=llm_model,
+                fixture_doc=doc,
+                objective=objective,
+                page_threshold=body.page_threshold,
             )
-        except Exception:  # noqa: BLE001 - detective mode must never break analysis
-            briefing = {}
-        payload = dict(decision)
-        payload["llm_mode"] = (
-            briefing.get("llm_mode")
-            if isinstance(briefing.get("llm_mode"), str)
-            else "rules_fallback"
-        )
-        payload["llm_reason"] = (
-            briefing.get("llm_reason")
-            if isinstance(briefing.get("llm_reason"), str)
-            else "no supported provider key configured"
-        )
-        return payload
+        except Exception as exc:  # noqa: BLE001 - translate any failure to HTTP
+            return _error_response(
+                500,
+                "analyze_failed",
+                "the scenario analyzer raised an unexpected error",
+                f"{type(exc).__name__}: {exc}",
+            )
+        finally:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    Path(db_path + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return build_incident_payload(report)
+
+    @app.get("/api/llm/status", tags=["system"])
+    def llm_status_endpoint() -> dict[str, Any]:
+        """Provider availability + BYOK support; never exposes key material."""
+        return llm_provider_status()
 
     @app.get("/api/history", tags=["history"])
     def history(

@@ -699,6 +699,26 @@ export async function runScenario(id: string): Promise<IncidentResult> {
   }
 }
 
+/**
+ * U2: analyze a caller-provided scenario document (the scenario builder).
+ * NO demo fallback on purpose: when the API is unreachable the builder shows
+ * a persistent amber banner and never presents demo data as live.
+ */
+export async function analyzeScenario(
+  scenario: Record<string, unknown>,
+  options: { objective?: number; pageThreshold?: number } = {},
+): Promise<IncidentResult> {
+  const body: Record<string, unknown> = { scenario };
+  if (options.objective !== undefined) body.objective = options.objective;
+  if (options.pageThreshold !== undefined) body.page_threshold = options.pageThreshold;
+  const data = await request('/api/analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return normalizeIncident(data);
+}
+
 export async function getHistory(): Promise<HistoryEntry[]> {
   try {
     const data = await request('/api/history');

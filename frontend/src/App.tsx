@@ -18,6 +18,7 @@ import { ErrorBanner } from './components/ErrorBanner';
 import { HistoryPanel } from './components/HistoryPanel';
 import { RootCauseCard } from './components/RootCauseCard';
 import { SafetyGateCard } from './components/SafetyGateCard';
+import { ScenarioBuilder } from './components/ScenarioBuilder';
 import { SardarSummaryCard } from './components/SardarSummaryCard';
 
 interface PageError {
@@ -257,6 +258,8 @@ export default function App() {
   // Autonomy & guardrail state: L0–L3 slider + Kill Switch (live + Demo Mode).
   const [autonomy, setAutonomy] = useState<AutonomyLevel>('L2');
   const [killSwitch, setKillSwitch] = useState(false);
+  // Top-level tab: operations command center or the U2 scenario builder.
+  const [view, setView] = useState<'ops' | 'builder'>('ops');
 
   const changeAutonomy = useCallback((level: AutonomyLevel) => {
     if (killSwitch) return; // slider locked while the Kill Switch is engaged
@@ -383,6 +386,15 @@ export default function App() {
       <div className="relative z-10 flex min-h-screen flex-col">
           <header className="sticky top-0 z-40 px-3 pt-3 sm:px-5 sm:pt-4">
             <div className="mx-auto flex max-w-[1920px] flex-wrap items-center gap-2.5 xl:flex-nowrap">
+              <div className="flex h-9 shrink-0 items-stretch rounded-lg border border-white/15 bg-[#0d131c] p-1" role="tablist" aria-label="Main views">
+                <button type="button" role="tab" aria-selected={view === 'ops'} onClick={() => setView('ops')} className={`flex items-center justify-center rounded-md px-2.5 text-[0.65rem] font-bold transition ${view === 'ops' ? 'bg-cyan-300 text-[#061014] shadow-lg shadow-cyan-950/40' : 'text-slate-400 hover:text-white'}`}>
+                  Command Center
+                </button>
+                <span className="mx-0.5 w-px bg-white/10" aria-hidden="true" />
+                <button type="button" role="tab" aria-selected={view === 'builder'} onClick={() => setView('builder')} className={`flex items-center justify-center rounded-md px-2.5 text-[0.65rem] font-bold transition ${view === 'builder' ? 'bg-cyan-300 text-[#061014] shadow-lg shadow-cyan-950/40' : 'text-slate-400 hover:text-white'}`}>
+                  Scenario Builder
+                </button>
+              </div>
               <AutonomyControl
                 level={autonomy}
                 onChange={changeAutonomy}
@@ -407,6 +419,10 @@ export default function App() {
           <main id="analysis-workspace" className="mx-auto flex w-full max-w-[1920px] flex-1 scroll-mt-24 flex-col gap-4 px-3 pb-10 pt-4 sm:px-5" aria-live="polite">
             {pageError && <ErrorBanner message={pageError.message} retryLabel={pageError.source === 'run' ? 'Retry analysis' : 'Retry connection'} onRetry={() => void (pageError.source === 'run' ? runAnalysis() : loadScenarios())} onDismiss={() => setPageError(null)} />}
 
+            {view === 'builder' ? (
+              <ScenarioBuilder onAnalyzed={setResult} />
+            ) : (
+              <>
             {/* Top part — operational telemetry hero carousel */}            <CardCarousel
               eyebrow="Operational telemetry"
               slides={[
@@ -440,7 +456,8 @@ export default function App() {
                 { id: 'history', label: 'Incident history', content: <HistoryPanel entries={history} loading={historyLoading} error={historyError} onSelect={inspectHistory} onRefresh={() => void refreshHistory()} /> },
               ]}
             />
-
+              </>
+            )}
             </main>
         </div>
     </div>

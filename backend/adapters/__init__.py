@@ -7,13 +7,21 @@ re-exported lazily from :mod:`backend.adapters.llm_summarizer` for the same reas
 
 from typing import Any
 
-__all__ = ["summarize_incident"]
+__all__ = ["detective_briefing", "llm_status", "resolve_provider", "summarize_incident"]
+
+_LAZY_ATTRS = {
+    "summarize_incident": "summarize_incident",
+    "detective_briefing": "detective_briefing",
+    "resolve_provider": "resolve_provider",
+    "llm_status": "llm_status",
+}
 
 
 def __getattr__(name: str) -> Any:
     """Import the LLM summariser lazily so ``import backend.adapters`` stays side-effect free."""
-    if name == "summarize_incident":
-        from .llm_summarizer import summarize_incident
+    attribute = _LAZY_ATTRS.get(name)
+    if attribute is not None:
+        from . import llm_summarizer
 
-        return summarize_incident
+        return getattr(llm_summarizer, attribute)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

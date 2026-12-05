@@ -3,9 +3,10 @@
 Pipeline
 --------
 ``load fixture -> observe -> query rollback history -> attribute -> decide ->
-summarise -> persist``.  The runner is deliberately framework-free: it uses the
-SQLite history adapter and the safe summariser directly, so the same function can
-back a FastAPI endpoint, a CLI or a background worker.
+correlate evidence -> score confidence -> brief (detective) -> persist``.  The
+runner is deliberately framework-free: it uses the SQLite history adapter and
+the safe summariser directly, so the same function can back a FastAPI
+endpoint, a CLI or a background worker.
 
 Integration rules
 -----------------
@@ -83,6 +84,7 @@ def _candidate_paths(scenario_id: str) -> list[Path]:
     paths = [
         _FIXTURES_DIR / "corrected" / f"scenario-{scenario_id}.compact.json",
         _FIXTURES_DIR / f"scenario-{scenario_id}.compact.json",
+        _FIXTURES_DIR / f"scenario-{scenario_id}.json",
         _FIXTURES_DIR / "advanced" / f"scenario-{scenario_id}.json",
         _FIXTURES_DIR / "advanced" / "variants" / f"{scenario_id}.json",
     ]
@@ -168,12 +170,40 @@ def compute_stats(fixture: Mapping[str, Any]) -> dict[str, Any]:
     total = errors = 0
     stable_total = stable_errors = 0
     canary_total = canary_errors = 0
+    kept_total = kept_errors = attempt_total = attempt_errors = 0
+    excluded: dict[str, int] = {
+        "canary-route": 0,
+        "mesh-local-rate-limit": 0,
+        "retried-attempt": 0,
+    }
     for row in rows:
-        attempt = _cell(row, index, "attempt_number", 1)
-        if attempt is not None and str(attempt).strip() not in {"1", "1.0"}:
-            continue
         failed = str(_cell(row, index, "outcome", "")).strip().lower() == "error"
         is_canary = _as_bool(_cell(row, index, "is_canary", False))
+        mesh_rejected = _as_bool(_cell(row, index, "mesh_rejected", False))
+        attempt = _cell(row, index, "attempt_number", 1)
+        retried = attempt is not None and str(attempt).strip() not in {"1", "1.0"}
+
+        # Attempt basis (all attempts of non-canary, non-mesh requests) for
+        # the retry-amplification view.
+        if not is_canary and not mesh_rejected:
+            attempt_total += 1
+            attempt_errors += int(failed)
+
+        # Same rule order as core/health_check.EDGE_EXCLUSIONS: a row removed
+        # by any rule is NOT part of the user-visible SLI, but every rule
+        # keeps its count so the UI can show what was excluded and why.
+        if is_canary:
+            excluded["canary-route"] += 1
+        elif mesh_rejected:
+            excluded["mesh-local-rate-limit"] += 1
+        elif retried:
+            excluded["retried-attempt"] += 1
+        else:
+            kept_total += 1
+            kept_errors += int(failed)
+
+        if retried:
+            continue  # first-attempt (logical request) totals below
         total += 1
         errors += int(failed)
         if is_canary:
@@ -212,6 +242,14 @@ def compute_stats(fixture: Mapping[str, Any]) -> dict[str, Any]:
         "canary_errors": canary_errors,
         "canary_health": canary_health,
         "low_traffic": total < LOW_TRAFFIC_MIN_ATTEMPTS,
+        # Kept (user-visible) basis after the engine's exclusion rules, plus
+        # per-rule counts and the all-rows attempt basis, so the API contract
+        # can describe exactly which traffic the SLI excluded.
+        "kept_total": kept_total,
+        "kept_errors": kept_errors,
+        "excluded": excluded,
+        "attempt_total": attempt_total,
+        "attempt_errors": attempt_errors,
     }
 
 
@@ -246,6 +284,51 @@ def describe_revision(revision: Mapping[str, Any]) -> str | None:
     if previous is not None and current is not None:
         return f"{subject} changed from {previous} to {current}"
     return f"{subject} changed"
+
+
+def change_cause_from_events(fixture: Mapping[str, Any]) -> str | None:
+    """Derive a descriptive cause from ``change_events`` when there is no
+    ``config_revisions`` block (new scenarios may ship counters + change
+    events only).
+
+    Reads only ``git``-source events (a gitops sync or feature flag flip is a
+    delivery mechanism, not the cause), prefers the most recent one by the
+    event's own timestamp string, and never raises on junk shapes.
+    """
+    revision = latest_revision(fixture)
+    if revision is not None:
+        described = describe_revision(revision)
+        if described is not None:
+            return described
+    latest_at: str | None = None
+    cause: str | None = None
+    events = fixture.get("change_events")
+    if not isinstance(events, list):
+        return None
+    for event in events:
+        if not isinstance(event, Mapping) or event.get("source") != "git":
+            continue
+        at = _text(event.get("at"), 48) or ""
+        if latest_at is not None and at < latest_at:
+            continue
+        latest_at = at
+        subject = " ".join(
+            part
+            for part in (_text(event.get("path"), 80), _text(event.get("field")))
+            if part
+        )
+        previous = _text(event.get("previous"), 48)
+        current = _text(event.get("current"), 48)
+        commit = _text(event.get("sha"), 20)
+        if subject and previous and current:
+            cause = f"{subject} changed from {previous} to {current}"
+        elif subject:
+            cause = f"{subject} changed"
+        else:
+            cause = None
+        if cause and commit:
+            cause += f" in commit {commit}"
+    return cause
 
 
 # --------------------------------------------------------------------------- decision
@@ -296,6 +379,11 @@ def _base_decision(
             "attempts": stats["attempts"],
             "errors": stats["errors"],
             "canary_health": stats.get("canary_health"),
+            "kept_total": stats.get("kept_total"),
+            "kept_errors": stats.get("kept_errors"),
+            "excluded": stats.get("excluded"),
+            "attempt_total": stats.get("attempt_total"),
+            "attempt_errors": stats.get("attempt_errors"),
             "low_traffic": stats["low_traffic"],
             "autonomy_level": AUTONOMY_LEVEL,
         },
@@ -571,8 +659,110 @@ def _safety_refusals(
     return refusals
 
 
+# --------------------------------------------------------------------------- detective
+def _correlate_evidence(
+    fixture: Mapping[str, Any] | None, rollback_history: list[dict[str, Any]] | None
+) -> dict[str, Any]:
+    """Correlated evidence bundle for AI Detective Mode (never raises)."""
+    try:
+        from backend.worker.detective import correlate_evidence
+
+        return correlate_evidence(
+            fixture if isinstance(fixture, Mapping) else {},
+            rollback_history=rollback_history,
+        )
+    except Exception:  # noqa: BLE001 - detective mode must never break a run
+        return {
+            "title": None,
+            "window": {},
+            "sample": {
+                "attempts": None,
+                "errors": None,
+                "source": None,
+                "low_traffic": None,
+            },
+            "log_clues": [],
+            "config_changes": [],
+            "metric_signals": [],
+            "trace_signals": {},
+            "rollback_history": [],
+            "first_error_at": None,
+        }
+
+
+def _score_confidence(
+    evidence: Mapping[str, Any], decision: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Deterministic evidence-backed confidence bar (never model-stated)."""
+    try:
+        from backend.worker.detective import compute_confidence
+
+        return compute_confidence(evidence, decision)
+    except Exception:  # noqa: BLE001 - the bar must exist even if scoring fails
+        return {
+            "percent": 0,
+            "label": "LOW",
+            "reasons": ["confidence scoring is unavailable for this run"],
+        }
+
+
+def _detective_briefing(
+    decision: Mapping[str, Any],
+    evidence: Mapping[str, Any],
+    confidence: Mapping[str, Any],
+    *,
+    api_key: str | None,
+    model: str | None,
+) -> dict[str, Any]:
+    """AI detective pass: connected dots, recommended solution, narrative.
+
+    Uses the Gemini/Groq briefing when a key is available (per-request BYOK
+    key first, server ``.env`` second) and the deterministic evidence-derived
+    fallback otherwise.  The verified decision is always authoritative.
+    """
+    try:
+        from backend.adapters import detective_briefing
+
+        return detective_briefing(
+            dict(decision),
+            dict(evidence),
+            dict(confidence),
+            api_key=api_key,
+            model=model,
+        )
+    except Exception:  # noqa: BLE001 - the briefing must never break a run
+        status = _text(decision.get("status")) or "UNKNOWN"
+        narrative = f"Scenario is currently {status}."
+        cause = _cause_note(decision.get("root_cause"))
+        dots = [f"Verified decision: {status}."]
+        if cause:
+            dots.append(f"Verified cause: {cause}.")
+        if decision.get("root_cause"):
+            solution = (
+                "Safest next action: revert the verified configuration change "
+                "after explicit human approval (the platform is suggest-only, L1)."
+            )
+        else:
+            solution = (
+                "No root cause is verified yet, so hold automated changes and "
+                "escalate to a human SRE for review."
+            )
+        return {
+            "connected_dots": dots,
+            "recommended_solution": solution,
+            "narrative": narrative.removeprefix("Sardar Summary: "),
+            "llm_used": False,
+        }
+
+
 # --------------------------------------------------------------------------- public API
-def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]:
+def run_scenario(
+    scenario_id: str,
+    db_path: str | None = None,
+    *,
+    llm_api_key: str | None = None,
+    llm_model: str | None = None,
+) -> dict[str, Any]:
     """Run one scenario end to end and return the persisted decision dict.
 
     The engine (``core.analyze_incident``) is the primary decision maker when
@@ -582,13 +772,24 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
     for a missing or broken core; ``NO_DATA`` is reserved for fixtures that
     are genuinely absent, unreadable or unmeasurable by BOTH paths.
 
+    AI Detective Mode: the fixture's telemetry is correlated into an evidence
+    bundle, the confidence bar is scored deterministically in Python, and the
+    operator briefing (``ai_summary`` / ``narrative``) plus ``connected_dots``
+    and ``recommended_solution`` are produced by the Gemini/Groq detective
+    pass when a key is available and deterministically otherwise.
+
     Args:
         scenario_id: Scenario letter/identifier, e.g. ``"A"``.
         db_path: Optional SQLite path; defaults to the adapter's temp location.
+        llm_api_key: Optional per-request (BYOK) key. Used only for the
+            briefing request; never stored in the decision, the database or
+            any log line.
+        llm_model: Optional per-request model override.
 
     Returns:
         The decision with ``scenario_id``, ``status``, ``real_customer_sli``,
         ``slo_breached``, ``root_cause``, ``safety_reason``, ``ai_summary``,
+        ``confidence``, ``connected_dots``, ``recommended_solution``,
         ``details`` and the persisted ``run_id`` (``None`` when storage failed).
     """
     fixture, fixture_path, error = load_fixture(scenario_id)
@@ -655,6 +856,14 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
             )
             decision["details"]["fixture_path"] = str(fixture_path)
             adapter = "none"
+            # Zero-hardcoding graceful degradation: a counter/log-only fixture
+            # the fallback cannot measure still reports its own change
+            # evidence so attribution and the confidence bar have something
+            # honest to work with (the status stays NO_DATA: no usable SLI).
+            change_cause = change_cause_from_events(fixture)
+            if change_cause:
+                decision["root_cause"] = change_cause
+                decision["details"]["change_cause_note"] = change_cause
         else:
             decision = _base_decision(safe_id, fixture, stats)
             decision["details"]["fixture_path"] = str(fixture_path)
@@ -681,16 +890,43 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
     # recorded in safety_refusals/history instead of overriding the status.
 
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    raw_telemetry = {
-        "title": fixture.get("title") if fixture else None,
-        "errata": fixture.get("errata") if fixture else None,
-        "log_lines": fixture.get("log_lines") if fixture else None,
-        "config_revisions": fixture.get("config_revisions") if fixture else None,
-    }
-    if not _text(decision.get("ai_summary")):
-        from adapters import summarize_incident
-
-        decision["ai_summary"] = summarize_incident(decision, raw_telemetry)
+    engine_narrative = _text(decision.get("ai_summary")) or None
+    # AI Detective Mode: correlate the fixture's telemetry into an evidence
+    # bundle, score the confidence bar deterministically in Python (never from
+    # a model), and produce the operator briefing.  The briefing's narrative
+    # is the §7 contract's ``ai_summary``/``narrative``: the Gemini/Groq
+    # detective pass when a key is configured (per-request BYOK key first),
+    # the deterministic evidence-derived briefing otherwise.  The core
+    # engine's own narrative is never lost - it is kept verbatim in
+    # ``details["narrative"]`` below - and the summariser's guardrails
+    # (verified status prefix, closure-claim stripping) still win over
+    # anything the model says.
+    evidence = _correlate_evidence(fixture, rollback_history)
+    confidence = _score_confidence(evidence, decision)
+    briefing = _detective_briefing(
+        decision,
+        evidence,
+        confidence,
+        api_key=llm_api_key,
+        model=llm_model,
+    )
+    narrative_text = briefing.get("narrative")
+    if not isinstance(narrative_text, str) or not narrative_text.strip():
+        narrative_text = (
+            "The incident decision has been recorded; the briefing is unavailable."
+        )
+    decision["ai_summary"] = "Sardar Summary: " + narrative_text.strip()
+    decision["confidence"] = confidence
+    decision["connected_dots"] = (
+        briefing.get("connected_dots")
+        if isinstance(briefing.get("connected_dots"), list)
+        else []
+    )
+    decision["recommended_solution"] = (
+        briefing.get("recommended_solution")
+        if isinstance(briefing.get("recommended_solution"), str)
+        else ""
+    )
 
     details = dict(decision.get("details") or {})
     if used_core and stats is not None:
@@ -702,7 +938,7 @@ def run_scenario(scenario_id: str, db_path: str | None = None) -> dict[str, Any]
             "adapter": adapter,
             "rollback_recent": rollback_recent,
             "storage_error": storage_error,
-            "narrative": decision["ai_summary"],
+            "narrative": engine_narrative or decision["ai_summary"],
             "history": _history_events(decision, safe_id, now, rollback_recent),
             "trajectory": _trajectory(
                 fixture_path.name if fixture_path else "unavailable", adapter
@@ -736,6 +972,9 @@ def _check_result(result: Mapping[str, Any]) -> bool:
         "root_cause",
         "safety_reason",
         "ai_summary",
+        "confidence",
+        "connected_dots",
+        "recommended_solution",
         "details",
         "run_id",
     )
@@ -744,6 +983,23 @@ def _check_result(result: Mapping[str, Any]) -> bool:
     if not isinstance(result["status"], str) or not result["status"]:
         return False
     if not isinstance(result["ai_summary"], str) or not result["ai_summary"]:
+        return False
+    confidence = result["confidence"]
+    if not isinstance(confidence, dict):
+        return False
+    percent = confidence.get("percent")
+    if not isinstance(percent, int) or not 0 <= percent <= 100:
+        return False
+    if confidence.get("label") not in {"HIGH", "MEDIUM", "LOW"}:
+        return False
+    if not isinstance(confidence.get("reasons"), list) or not confidence["reasons"]:
+        return False
+    if not isinstance(result["connected_dots"], list) or not result["connected_dots"]:
+        return False
+    if (
+        not isinstance(result["recommended_solution"], str)
+        or not result["recommended_solution"]
+    ):
         return False
     return isinstance(result["run_id"], int)
 

@@ -700,6 +700,19 @@ export async function runScenario(id: string): Promise<IncidentResult> {
 }
 
 /**
+ * U2: fetch the RAW, unchanged fixture document for one scenario (the
+ * scenario builder's scenario picker). No demo fallback: on failure the
+ * builder shows its amber banner.
+ */
+export async function getScenarioDoc(id: string): Promise<Record<string, unknown>> {
+  const data = await request(`/api/scenarios/${encodeURIComponent(id)}/doc`);
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('Scenario doc response is not an object');
+  }
+  return data as Record<string, unknown>;
+}
+
+/**
  * U2: analyze a caller-provided scenario document (the scenario builder).
  * NO demo fallback on purpose: when the API is unreachable the builder shows
  * a persistent amber banner and never presents demo data as live.

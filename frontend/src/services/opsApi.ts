@@ -52,6 +52,7 @@ export interface IncidentResult {
   history?: unknown[];
   trajectory?: unknown[];
   autonomy_level?: string;
+  recommended_solution?: string;
   narrative?: string;
 }
 
@@ -540,6 +541,7 @@ function normalizeIncident(value: unknown): IncidentResult {
     trajectory: Array.isArray(value.trajectory) ? value.trajectory : undefined,
     autonomy_level: typeof value.autonomy_level === 'string' ? value.autonomy_level : undefined,
     narrative: typeof value.narrative === 'string' ? value.narrative : undefined,
+    recommended_solution: typeof value.recommended_solution === 'string' && value.recommended_solution ? value.recommended_solution : undefined,
   };
 }
 

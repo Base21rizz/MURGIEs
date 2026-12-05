@@ -446,7 +446,9 @@ def _guard_summary(decision: Mapping[str, Any], text: str) -> str:
     # The narrative is a full briefing, not a single field: give it real room
     # (the operator card renders ~600+ chars); a hard 240 cut here produced
     # mid-sentence "Recover…" ellipses.
-    sentences = [s for s in _SENTENCE_SPLIT_RE.split(_one_line(text, 1200)) if s.strip()]
+    sentences = [
+        s for s in _SENTENCE_SPLIT_RE.split(_one_line(text, 1200)) if s.strip()
+    ]
     if status_lower not in _TERMINAL_STATUSES:
         sentences = [
             sentence

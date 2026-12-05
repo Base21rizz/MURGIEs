@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { analyzeScenario, getScenarioDoc } from '../services/opsApi';
+import { setAlarmMuted } from '../services/alarmSounds';
 import type { IncidentResult, ScenarioSummary } from '../services/opsApi';
 import { formatBstTimestamp } from './format';
 
@@ -193,19 +194,26 @@ export function ScenarioBuilder({
     const revisions = Array.isArray(doc.config_revisions)
       ? doc.config_revisions as Array<Record<string, unknown>>
       : [];
+    // Part II fixtures (I–R) carry changes as change_events instead; the
+    // engine reads their timestamp from "at" (engine's own errata hint).
+    const events = !revisions.length && Array.isArray(doc.change_events)
+      ? (doc.change_events as Array<Record<string, unknown>>).filter((e) => 'at' in e || 'committed_at' in e)
+      : [];
+    const pool = revisions.length ? revisions : events;
     // "latest entry that matches the attributed field if known, else the last one"
-    let target = revisions.length ? revisions[revisions.length - 1] : null;
+    let target = pool.length ? pool[pool.length - 1] : null;
     if (knownField) {
-      for (let i = revisions.length - 1; i >= 0; i -= 1) {
-        if (revisions[i].field === knownField) { target = revisions[i]; break; }
+      for (let i = pool.length - 1; i >= 0; i -= 1) {
+        if (pool[i].field === knownField) { target = pool[i]; break; }
       }
     }
-    if (target && windowEndMs !== null) {
-      const stampMs = windowEndMs - ageMinutes * 60_000;
-      const stamp = formatBstIso(stampMs);
-      target.committed_at = tsMode === 'garbage' ? 'not-a-timestamp' : tsMode === 'naive' ? stamp.slice(0, 19) : stamp;
-    }
     if (target) {
+      const tsKey = 'committed_at' in target ? 'committed_at' : 'at';
+      if (windowEndMs !== null) {
+        const stampMs = windowEndMs - ageMinutes * 60_000;
+        const stamp = formatBstIso(stampMs);
+        target[tsKey] = tsMode === 'garbage' ? 'not-a-timestamp' : tsMode === 'naive' ? stamp.slice(0, 19) : stamp;
+      }
       target.author = author;
       const prefix = `EMERGENCY-${emergencyNumber}: `;
       if (emergencyOn) {
@@ -240,8 +248,11 @@ export function ScenarioBuilder({
     setLoadError(null);
     setApiBanner(null);
     const requests = doc.request_observations;
-    if (!requests || typeof requests !== 'object' || !Array.isArray((requests as { rows?: unknown }).rows)) {
-      setLoadError('This does not look like a scenario fixture: missing "request_observations.rows".');
+    const hasRequests = !!requests && typeof requests === 'object' && Array.isArray((requests as { rows?: unknown }).rows);
+    // Advanced fixtures (Part II, I–R) use counters/otlp/change_events instead.
+    const hasCounters = Array.isArray(doc.counters) && (Array.isArray(doc.change_events) || Array.isArray(doc.otlp));
+    if (!hasRequests && !hasCounters) {
+      setLoadError('This does not look like a scenario fixture: missing "request_observations.rows" (or the advanced counters/otlp shape).');
       return;
     }
     setBaseDoc(doc);
@@ -310,8 +321,11 @@ export function ScenarioBuilder({
         // the attributed field steers the commit-age control at its target revision
         const cause = result.root_cause;
         setKnownField(cause && typeof cause.field === 'string' && cause.field ? cause.field : null);
-        // automatically send the picked scenario's decision to the command center
+        // automatically send the picked scenario's decision to the command center —
+        // silently: a baseline push is not a tangle, so the alarm must not fire
+        setAlarmMuted(true);
         onAnalyzed(result);
+        window.setTimeout(() => setAlarmMuted(false), 120);
       }
     })();
     return () => { cancelled = true; };

@@ -15,6 +15,12 @@ type Severity = 'incident' | 'hazard';
 
 let ctx: AudioContext | null = null;
 let lastPlayedAt = 0;
+let muted = false;
+
+/** Temporarily silence the alarm (e.g. silent baseline pushes from the builder). */
+export function setAlarmMuted(value: boolean): void {
+  muted = value;
+}
 
 function getContext(): AudioContext | null {
   try {
@@ -58,6 +64,7 @@ function crackleCurve(points: number, floor: number, peak: number): Float32Array
 }
 
 export function playTangleSound(severity: Severity = 'incident'): void {
+  if (muted) return;
   const audio = getContext();
   if (!audio || audio.state !== 'running') return;
   const now = performance.now();

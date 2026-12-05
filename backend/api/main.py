@@ -568,6 +568,11 @@ def create_app() -> FastAPI:
         """Liveness probe used by the frontend and the load balancer."""
         return {"status": "ok"}
 
+    @app.get("/health", tags=["system"], include_in_schema=False)
+    def health_alias() -> dict[str, str]:
+        """Conventional bare /health alias for generic liveness pollers."""
+        return {"status": "ok"}
+
     @app.get("/api/scenarios", tags=["scenarios"])
     def list_scenarios() -> list[str]:
         """Sorted, deduplicated scenario IDs that have a fixture on disk."""

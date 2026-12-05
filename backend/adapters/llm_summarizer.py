@@ -16,7 +16,7 @@ Design
 
 Environment
 -----------
-``GEMINI_API_KEY``  Google Gemini key (primary; model ``gemini-2.5-flash``).
+``GEMINI_API_KEY``  Google Gemini key (primary; model ``gemini-3.5-flash-lite``).
 ``GROQ_API_KEY``    Groq key (fallback; model ``openai/gpt-oss-20b``).
 ``LLM_API_KEY``     Generic key (Gemini defaults) when no provider key is set.
 ``LLM_BASE_URL``    OpenAI-compatible base URL; overrides the provider default.
@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_MODEL = "openai/gpt-oss-20b"
 

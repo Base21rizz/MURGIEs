@@ -5,6 +5,8 @@ export interface CarouselSlide {
   id: string;
   label: string;
   content: ReactNode;
+  /** Hide the deck's centered uppercase chrome title (the slide renders its own header). */
+  hideTitle?: boolean;
 }
 
 interface CardCarouselProps {
@@ -16,7 +18,7 @@ interface CardCarouselProps {
 }
 
 /** Constant deck height shared by every carousel on the page. */
-const TRACK_HEIGHT_PX = 384;
+const TRACK_HEIGHT_PX = 448;
 /** Spring tuning: continuous rAF integration, no CSS transitions. */
 const SPRING_STIFFNESS = 190;
 const SPRING_DAMPING = 24;
@@ -78,17 +80,16 @@ export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCaro
       const x = sign * SPACING_PX * Math.pow(abs, SPACING_POWER);
       const y = abs * CASCADE_Y_PX;
       const rotY = sign * Math.min(abs, 1.5) * ROT_Y_DEG;
-      // Depth-of-field: 0 center -> 0.9px @±1 -> 2.5px @±2 -> 4.5px @±3.
-      const blur = abs <= 1 ? 0.9 * abs : abs <= 2 ? 0.9 + 1.6 * (abs - 1) : 2.5 + 2.0 * (abs - 2);
+      // Depth-of-field: 0 center -> 0.4px @±1 -> 1.0px @±2 -> 1.8px @±3.
+      const blur = abs <= 1 ? 0.4 * abs : abs <= 2 ? 0.4 + 0.6 * (abs - 1) : 1.0 + 0.8 * (abs - 2);
       const opacity = abs <= 2 ? 1 : clamp(1 - (abs - 2) / 1.2, 0, 1);
-      const depth = Math.min(abs, 1);
 
       el.style.visibility = 'visible';
       el.style.zIndex = String(100 - Math.round(abs * 10));
       el.style.opacity = opacity.toFixed(3);
       el.style.filter = blur < 0.05 ? 'none' : `blur(${blur.toFixed(2)}px)`;
       el.style.transform = `translate3d(calc(-50% + ${x.toFixed(1)}px), ${y.toFixed(1)}px, 0) rotateY(${rotY.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
-      el.style.boxShadow = `0 ${(18 + depth * 10).toFixed(0)}px ${(44 + depth * 30).toFixed(0)}px -18px rgba(0,0,0,${(0.55 + depth * 0.2).toFixed(2)}), 0 0 ${(34 * (1 - depth)).toFixed(0)}px rgba(34,211,238,${(0.32 * (1 - depth)).toFixed(2)})`;
+      el.style.boxShadow = 'none';
     }
     // Progress pill glides continuously with the spring position.
     if (pillRef.current && count > 1) {
@@ -112,10 +113,11 @@ export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCaro
     posRef.current = clamp(posRef.current + velRef.current * dt, -0.3, count - 1 + 0.3);
     apply();
     if (Math.abs(posRef.current - target) < 0.0015 && Math.abs(velRef.current) < 0.0015) {
-      // Settled: park the loop so idle CPU is ~0%.
+      // Settled: park the loop so idle CPU is ~0% and restore glass rendering.
       posRef.current = target;
       velRef.current = 0;
       apply();
+      if (trackRef.current) trackRef.current.dataset.animating = 'false';
       runningRef.current = false;
       return;
     }
@@ -126,6 +128,7 @@ export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCaro
     if (runningRef.current || reducedMotionRef.current) return;
     runningRef.current = true;
     lastTimeRef.current = performance.now();
+    if (trackRef.current) trackRef.current.dataset.animating = 'true';
     rafRef.current = requestAnimationFrame(tick);
   }, [tick]);
 
@@ -280,7 +283,7 @@ export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCaro
         <div
           ref={trackRef}
           className="relative mx-auto h-[384px] w-[calc(100%-7rem)] max-w-[1500px] cursor-grab touch-pan-y select-none overflow-x-clip [perspective:1600px] active:cursor-grabbing"
-          style={{ height: `${TRACK_HEIGHT_PX}px` }}
+          style={{ height: `${TRACK_HEIGHT_PX}px`, contain: 'layout style' }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -296,22 +299,18 @@ export function CardCarousel({ eyebrow, slides, autoAdvanceMs = 5000 }: CardCaro
               key={slide.id}
               ref={(el) => { cardRefs.current[index] = el; }}
               onClick={() => onCardClick(index)}
-              className="absolute left-1/2 top-0 flex h-full w-[min(100%,46rem)] cursor-pointer flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#0a0c10]/[0.88] backdrop-blur-xl will-change-transform"
+              className="deck-card absolute left-1/2 top-0 flex h-full w-[min(100%,46rem)] cursor-pointer flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[#0a0c10]/[0.88] backdrop-blur-xl will-change-transform"
               style={{ willChange: 'transform, opacity, filter' }}
             >
               {/* Top centered uppercase title */}
-              <p className="shrink-0 pt-3.5 text-center text-[0.7rem] font-bold uppercase tracking-[0.24em] text-slate-200">
-                {slide.label}
-              </p>
+              {!slide.hideTitle && (
+                <p className="shrink-0 pt-3.5 text-center text-[0.7rem] font-bold uppercase tracking-[0.24em] text-slate-200">
+                  {slide.label}
+                </p>
+              )}
               {/* Rich central content area */}
-              <div className="flex min-h-0 flex-1 flex-col px-4 pt-1 [&>*]:flex-1">
+              <div className={`flex min-h-0 flex-1 flex-col px-4 pb-4 ${slide.hideTitle ? 'pt-3.5' : 'pt-1'} [&>*]:flex-1`}>
                 {slide.content}
-              </div>
-              {/* Bottom action pill */}
-              <div className="flex shrink-0 justify-center pb-3 pt-1.5">
-                <span className="rounded-full border border-white/10 bg-white/[0.08] px-4 py-1.5 text-[0.62rem] font-semibold uppercase tracking-wider text-slate-200 backdrop-blur-md">
-                  {index === activeIdx ? 'Viewing' : 'Bring to front'}
-                </span>
               </div>
             </div>
           ))}

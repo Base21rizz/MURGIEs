@@ -101,7 +101,6 @@ from backend.adapters.llm_summarizer import (
 from backend.adapters.sqlite_store import SqliteStore
 from backend.worker.detective import compute_confidence, correlate_evidence
 from backend.worker.runner import run_scenario
-from core import analyze_incident
 
 _FIXTURES_DIR = _REPO_ROOT / "fixtures"
 #: Any single letter A-Z qualifies as a scenario id.  New scenario files added
@@ -389,7 +388,9 @@ class AnalyzeRequest(BaseModel):
     """
 
     scenario: dict[str, Any] = Field(default_factory=dict)
-    slo_objective: float = Field(0.999, gt=0.0, le=1.0)
+    slo_objective: float | None = Field(None, gt=0.0, le=1.0)
+    objective: float | None = Field(None, gt=0.0, lt=1.0)
+    page_threshold: float | None = Field(None, gt=0)
     rollback_history: list[dict[str, Any]] | None = None
     api_key: str | None = Field(None, min_length=1, max_length=1024)
     model: str | None = Field(None, min_length=1, max_length=128)
@@ -444,21 +445,6 @@ class RunCustomScenarioRequest(RunScenarioRequest):
     """Body for ``POST /api/scenarios/run-custom`` (any scenario id + BYOK)."""
 
     scenario_id: str = Field(min_length=1, max_length=16)
-
-
-class AnalyzeRequest(BaseModel):
-    """Body for ``POST /api/analyze`` — the scenario builder (U2).
-
-    ``scenario`` is the FULL caller-provided scenario doc (edited in the
-    browser); it is never read from ``fixtures/`` nor written to disk.
-    ``objective`` is the SLO objective on the open interval (0, 1) and
-    ``page_threshold`` the burn-rate paging threshold; both are optional
-    engine overrides.
-    """
-
-    scenario: dict[str, Any]
-    objective: float | None = Field(None, gt=0, lt=1)
-    page_threshold: float | None = Field(None, gt=0)
 
 
 def _request_llm_credentials(
@@ -699,25 +685,48 @@ def create_app() -> FastAPI:
             body.scenario_id, llm_api_key=llm_api_key, llm_model=llm_model
         )
 
-    @app.post("/api/analyze", tags=["scenario-builder"])
-    def analyze_endpoint(body: AnalyzeRequest) -> Any:
-        """U2: analyze a caller-provided scenario document end to end.
+    @app.post("/api/analyze", tags=["analysis", "scenario-builder"])
+    def analyze_endpoint(
+        body: AnalyzeRequest,
+        x_api_key: str | None = Header(
+            default=None,
+            alias="X-API-Key",
+            description="Optional per-request LLM key (BYOK); never stored or logged",
+        ),
+        authorization: str | None = Header(
+            default=None,
+            description='Optional "Authorization: Bearer <key>" (BYOK)',
+        ),
+    ) -> Any:
+        """Analyze a caller-provided scenario document end to end (U2 builder).
 
         Identical decision contract to the fixture run endpoint, but the doc
         arrives in the request (the scenario builder edits a deep copy in the
-        browser). The run uses an isolated throwaway SQLite store so judge
-        experiments never pollute demo history or the repeat-fix guard.
+        browser) and the run uses an isolated throwaway SQLite store so judge
+        experiments never pollute demo history or the repeat-fix guard. The
+        detective briefing runs with BYOK/server credentials and its outcome
+        is reported honestly as ``llm_mode`` (``"llm"`` or
+        ``"rules_fallback"``) plus a one-line ``llm_reason`` that never
+        contains key material.
         """
         doc = body.scenario
         raw_id = str(doc.get("scenario") or "CUSTOM")
         scenario_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_id)[:16] or "CUSTOM"
+        # SLO override: ``objective`` (strict open interval) wins over the
+        # engine-compatible ``slo_objective``; engine defaults apply otherwise.
+        objective = body.objective if body.objective is not None else body.slo_objective
+        llm_api_key, llm_model = _request_llm_credentials(
+            x_api_key, authorization, body
+        )
         db_path = str(Path(tempfile.gettempdir()) / f"analyze-{uuid.uuid4().hex}.db")
         try:
             report = run_scenario(
                 scenario_id,
                 db_path=db_path,
+                llm_api_key=llm_api_key,
+                llm_model=llm_model,
                 fixture_doc=doc,
-                objective=body.objective,
+                objective=objective,
                 page_threshold=body.page_threshold,
             )
         except Exception as exc:  # noqa: BLE001 - translate any failure to HTTP
@@ -739,68 +748,6 @@ def create_app() -> FastAPI:
     def llm_status_endpoint() -> dict[str, Any]:
         """Provider availability + BYOK support; never exposes key material."""
         return llm_provider_status()
-
-    @app.post("/api/analyze", tags=["analysis"])
-    def analyze_endpoint(
-        body: AnalyzeRequest,
-        x_api_key: str | None = Header(
-            default=None,
-            alias="X-API-Key",
-            description="Optional per-request LLM key (BYOK); never stored or logged",
-        ),
-        authorization: str | None = Header(
-            default=None,
-            description='Optional "Authorization: Bearer <key>" (BYOK)',
-        ),
-    ) -> Any:
-        """Analyze a raw scenario payload with the core engine (rules path).
-
-        The engine never raises: an unrecognised payload returns
-        ``status: NEEDS_REVIEW`` with the reason instead of a 5xx.  The
-        detective briefing runs with BYOK/server credentials and its outcome
-        is reported honestly as ``llm_mode`` (``"llm"`` or
-        ``"rules_fallback"``) plus a one-line ``llm_reason`` that never
-        contains key material.
-        """
-        try:
-            decision = analyze_incident(
-                body.scenario, body.rollback_history, objective=body.slo_objective
-            )
-        except Exception as exc:  # noqa: BLE001 - engine contract says never, stay safe
-            return _error_response(
-                500,
-                "analyze_failed",
-                "the core engine raised an unexpected error",
-                f"{type(exc).__name__}: {exc}",
-            )
-        llm_api_key, llm_model = _request_llm_credentials(
-            x_api_key, authorization, body
-        )
-        briefing: Mapping[str, Any] = {}
-        try:
-            evidence = correlate_evidence(body.scenario, body.rollback_history)
-            confidence = compute_confidence(evidence, decision)
-            briefing = detective_briefing(
-                decision,
-                evidence,
-                confidence,
-                api_key=llm_api_key,
-                model=llm_model,
-            )
-        except Exception:  # noqa: BLE001 - detective mode must never break analysis
-            briefing = {}
-        payload = dict(decision)
-        payload["llm_mode"] = (
-            briefing.get("llm_mode")
-            if isinstance(briefing.get("llm_mode"), str)
-            else "rules_fallback"
-        )
-        payload["llm_reason"] = (
-            briefing.get("llm_reason")
-            if isinstance(briefing.get("llm_reason"), str)
-            else "no supported provider key configured"
-        )
-        return payload
 
     @app.get("/api/history", tags=["history"])
     def history(

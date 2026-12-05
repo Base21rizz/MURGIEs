@@ -388,11 +388,11 @@ export default function App() {
             <div className="mx-auto flex max-w-[1920px] flex-wrap items-center gap-2.5 xl:flex-nowrap">
               <div className="flex h-9 shrink-0 items-stretch rounded-lg border border-white/15 bg-[#0d131c] p-1" role="tablist" aria-label="Main views">
                 <button type="button" role="tab" aria-selected={view === 'ops'} onClick={() => setView('ops')} className={`flex items-center justify-center rounded-md px-2.5 text-[0.65rem] font-bold transition ${view === 'ops' ? 'bg-cyan-300 text-[#061014] shadow-lg shadow-cyan-950/40' : 'text-slate-400 hover:text-white'}`}>
-                  Command Center
+                  Main Dashboard
                 </button>
                 <span className="mx-0.5 w-px bg-white/10" aria-hidden="true" />
                 <button type="button" role="tab" aria-selected={view === 'builder'} onClick={() => setView('builder')} className={`flex items-center justify-center rounded-md px-2.5 text-[0.65rem] font-bold transition ${view === 'builder' ? 'bg-cyan-300 text-[#061014] shadow-lg shadow-cyan-950/40' : 'text-slate-400 hover:text-white'}`}>
-                  Scenario Builder
+                  Custom Scenario Lab
                 </button>
               </div>
               <AutonomyControl
@@ -420,7 +420,7 @@ export default function App() {
             {pageError && <ErrorBanner message={pageError.message} retryLabel={pageError.source === 'run' ? 'Retry analysis' : 'Retry connection'} onRetry={() => void (pageError.source === 'run' ? runAnalysis() : loadScenarios())} onDismiss={() => setPageError(null)} />}
 
             {view === 'builder' ? (
-              <ScenarioBuilder onAnalyzed={setResult} />
+              <ScenarioBuilder scenarios={scenarios} onAnalyzed={setResult} />
             ) : (
               <>
             {/* Top part — operational telemetry hero carousel */}            <CardCarousel

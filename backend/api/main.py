@@ -100,7 +100,7 @@ from backend.adapters.llm_summarizer import (
 )
 from backend.adapters.sqlite_store import SqliteStore
 from backend.worker.detective import compute_confidence, correlate_evidence
-from backend.worker.runner import run_scenario
+from backend.worker.runner import load_fixture, run_scenario
 
 _FIXTURES_DIR = _REPO_ROOT / "fixtures"
 #: Any single letter A-Z qualifies as a scenario id.  New scenario files added
@@ -684,6 +684,28 @@ def create_app() -> FastAPI:
         return _run_and_respond(
             body.scenario_id, llm_api_key=llm_api_key, llm_model=llm_model
         )
+
+    @app.get("/api/scenarios/{scenario_id}/doc", tags=["scenario-builder"])
+    def scenario_doc_endpoint(
+        scenario_id: str = PathParam(
+            ..., min_length=1, max_length=16, description="Scenario ID, e.g. A"
+        ),
+    ) -> Any:
+        """U2: return the RAW, UNCHANGED fixture document for one scenario.
+
+        Read-only helper for the scenario builder's scenario picker: the doc
+        is exactly the shipped fixture file (never generated, never mutated);
+        the browser edits a deep copy of it.
+        """
+        fixture, _path, error = load_fixture(scenario_id.strip())
+        if fixture is None:
+            return _error_response(
+                404,
+                "fixture_not_found",
+                "no readable fixture for this scenario id",
+                error or "unknown scenario id",
+            )
+        return fixture
 
     @app.post("/api/analyze", tags=["analysis", "scenario-builder"])
     def analyze_endpoint(

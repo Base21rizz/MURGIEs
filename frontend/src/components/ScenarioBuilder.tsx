@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { analyzeScenario } from '../services/opsApi';
-import type { IncidentResult } from '../services/opsApi';
+import { analyzeScenario, getScenarioDoc } from '../services/opsApi';
+import type { IncidentResult, ScenarioSummary } from '../services/opsApi';
 import { formatBstTimestamp } from './format';
 
 /** Deep clone that survives JSON round-trips (the doc is pure JSON data). */
@@ -134,15 +134,21 @@ function DecisionCard({ title, run }: { title: string; run: IncidentResult | nul
 }
 
 /**
- * U2 — Scenario Builder: a judge loads a REAL scenario JSON, edits a deep
+ * U2 — Custom Scenario Lab: a judge loads a REAL scenario JSON, edits a deep
  * copy in the browser with fixed controls, presses Analyze, and sees the
  * decision (original vs edited) from POST /api/analyze. The browser never
  * computes decisions or percentages; only API fields are rendered.
  */
-export function ScenarioBuilder({ onAnalyzed }: { onAnalyzed: (result: IncidentResult) => void }) {
+export function ScenarioBuilder({
+  scenarios,
+  onAnalyzed,
+}: {
+  scenarios: ReadonlyArray<ScenarioSummary>;
+  onAnalyzed: (result: IncidentResult) => void;
+}) {
   const [baseDoc, setBaseDoc] = useState<Record<string, unknown> | null>(null);
   const [sourceName, setSourceName] = useState('');
-  const [pasteText, setPasteText] = useState('');
+  const [pickLoading, setPickLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [knownField, setKnownField] = useState<string | null>(null);
 
@@ -227,40 +233,46 @@ export function ScenarioBuilder({ onAnalyzed }: { onAnalyzed: (result: IncidentR
     return out;
   }, [baseDoc, workingDoc, objectiveInput, pageThresholdInput]);
 
-  const loadDoc = useCallback((text: string, name: string) => {
+  const loadDoc = useCallback((doc: Record<string, unknown>, name: string) => {
     setLoadError(null);
     setApiBanner(null);
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setLoadError('The scenario must be a single JSON object (got ' + (Array.isArray(parsed) ? 'an array' : typeof parsed) + ').');
-        return;
-      }
-      const doc = parsed as Record<string, unknown>;
-      const requests = doc.request_observations;
-      if (!requests || typeof requests !== 'object' || !Array.isArray((requests as { rows?: unknown }).rows)) {
-        setLoadError('This does not look like a scenario fixture: missing "request_observations.rows". Load one of the files under fixtures/corrected/.');
-        return;
-      }
-      setBaseDoc(doc);
-      setSourceName(name);
-      setKnownField(null);
-      setOriginalRun(null);
-      setEditedRun(null);
-      setControlState({});
-      setMessage('');
-      setEmergencyOn(false);
-      setTrafficDeleted(false);
-      setTsMode('tz');
-      setRenameApplied(false);
-      const windowEnd = (doc.window as { end?: unknown } | undefined)?.end;
-      if (typeof windowEnd !== 'string') {
-        setLoadError('Loaded, but the doc has no "window.end" — the commit-age slider needs it.');
-      }
-    } catch (error) {
-      setLoadError(`Invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    const requests = doc.request_observations;
+    if (!requests || typeof requests !== 'object' || !Array.isArray((requests as { rows?: unknown }).rows)) {
+      setLoadError('This does not look like a scenario fixture: missing "request_observations.rows".');
+      return;
+    }
+    setBaseDoc(doc);
+    setSourceName(name);
+    setKnownField(null);
+    setOriginalRun(null);
+    setEditedRun(null);
+    setControlState({});
+    setMessage('');
+    setEmergencyOn(false);
+    setTrafficDeleted(false);
+    setTsMode('tz');
+    setRenameApplied(false);
+    const windowEnd = (doc.window as { end?: unknown } | undefined)?.end;
+    if (typeof windowEnd !== 'string') {
+      setLoadError('Loaded, but the doc has no "window.end" — the commit-age slider needs it.');
     }
   }, []);
+
+  /** Radio pick: fetch the RAW fixture doc for the selected scenario. */
+  const pickScenario = useCallback(async (id: string, title: string) => {
+    setPickLoading(true);
+    setLoadError(null);
+    try {
+      const doc = await getScenarioDoc(id);
+      loadDoc(doc, `${id} · ${title}`);
+    } catch (error) {
+      setApiBanner(error instanceof Error && error.message
+        ? `Operations API unreachable — scenario could not be loaded (${error.message}). No demo data is shown as live.`
+        : 'Operations API unreachable — scenario could not be loaded. No demo data is shown as live.');
+    } finally {
+      setPickLoading(false);
+    }
+  }, [loadDoc]);
 
   const runAnalyze = useCallback(async (doc: Record<string, unknown>) => {
     setAnalyzing(true);
@@ -295,10 +307,12 @@ export function ScenarioBuilder({ onAnalyzed }: { onAnalyzed: (result: IncidentR
         // the attributed field steers the commit-age control at its target revision
         const cause = result.root_cause;
         setKnownField(cause && typeof cause.field === 'string' && cause.field ? cause.field : null);
+        // automatically send the picked scenario's decision to the command center
+        onAnalyzed(result);
       }
     })();
     return () => { cancelled = true; };
-  }, [baseDoc, originalRun]);
+  }, [baseDoc, originalRun, onAnalyzed]);
 
   // publish the stable ref after runAnalyze is defined
   runAnalyzeRef.current = runAnalyze;
@@ -352,13 +366,6 @@ export function ScenarioBuilder({ onAnalyzed }: { onAnalyzed: (result: IncidentR
     setControlState(controlMarks);
   }, [workingDoc, objectiveInput, pageThresholdInput, ageMinutes, author, onAnalyzed, runAnalyze]);
 
-  const onFile = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    void file.text().then((text) => loadDoc(text, file.name));
-    event.target.value = '';
-  }, [loadDoc]);
-
   const decisionHeld = originalRun && editedRun
     ? originalRun.status === editedRun.status && originalRun.safety_reason === editedRun.safety_reason
     : null;
@@ -376,44 +383,42 @@ export function ScenarioBuilder({ onAnalyzed }: { onAnalyzed: (result: IncidentR
   const objectiveNum = parseFloat(objectiveInput);
 
   return (
-    <section className="flex flex-col gap-3" aria-label="Scenario Builder">
+    <section className="flex flex-col gap-3" aria-label="Custom Scenario Lab">
       {apiBanner && (
         <div className="rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-3.5 py-2.5 text-xs text-amber-200" role="alert">
           {apiBanner}
         </div>
       )}
 
-      {/* Load base scenario */}
+      {/* Pick a scenario (radio) — the fixture doc is fetched read-only from the API */}
       <div className="rounded-lg border border-white/[0.07] bg-[#111214] p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs font-medium text-slate-300">1 · Load a real scenario JSON</p>
+          <p className="text-xs font-medium text-slate-300">1 · Pick a scenario</p>
           {baseDoc && <span className="font-mono text-[0.62rem] text-slate-500">{sourceName} loaded</span>}
         </div>
-        <p className="mt-1 text-[0.65rem] leading-4 text-slate-500">The API does not serve fixtures — pick a file (e.g. fixtures/corrected/scenario-A.compact.json) or paste its JSON. Edits happen on a deep copy in the browser.</p>
-        <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
-          <input
-            type="file"
-            accept="application/json,.json"
-            onChange={onFile}
-            className="h-9 rounded-lg border border-white/15 bg-[#0d131c] px-2.5 text-xs text-slate-300 file:mr-2.5 file:h-7 file:rounded-md file:border-0 file:bg-cyan-300 file:px-2.5 file:text-[0.65rem] file:font-bold file:text-[#061014]"
-            aria-label="Load scenario JSON file"
-          />
-          <textarea
-            value={pasteText}
-            onChange={(event) => setPasteText(event.target.value)}
-            placeholder='…or paste scenario JSON here'
-            rows={2}
-            className="min-w-[16rem] flex-1 rounded-lg border border-white/15 bg-[#0d131c] px-2.5 py-2 font-mono text-[0.65rem] text-slate-200 placeholder:text-slate-600"
-          />
-          <button
-            type="button"
-            onClick={() => loadDoc(pasteText, 'pasted JSON')}
-            disabled={!pasteText.trim()}
-            className="h-9 shrink-0 rounded-lg bg-cyan-300 px-3.5 text-xs font-bold text-[#061014] shadow-lg shadow-cyan-950/30 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-          >
-            Load pasted
-          </button>
+        <p className="mt-1 text-[0.65rem] leading-4 text-slate-500">Selecting a scenario loads its RAW, unchanged fixture document (read-only from the API) and analyzes the original automatically. Edits below happen on a deep copy in the browser.</p>
+        <div className="scrollbar-subtle mt-2.5 grid max-h-44 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
+          {scenarios.map((scenario) => (
+            <label
+              key={scenario.id}
+              className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 transition ${baseDoc && sourceName.startsWith(`${scenario.id} ·`) ? 'border-cyan-300/40 bg-cyan-300/[0.06]' : 'border-white/[0.07] bg-[#0d131c] hover:border-white/20'}`}
+            >
+              <input
+                type="radio"
+                name="builder-scenario"
+                checked={sourceName.startsWith(`${scenario.id} ·`)}
+                onChange={() => void pickScenario(scenario.id, scenario.title)}
+                className="h-3.5 w-3.5 shrink-0 accent-cyan-300"
+                aria-label={`Load scenario ${scenario.id}`}
+              />
+              <span className="min-w-0">
+                <span className="block font-mono text-[0.65rem] font-bold text-cyan-200">{scenario.id}</span>
+                <span className="block truncate text-[0.68rem] text-slate-300">{scenario.title}</span>
+              </span>
+            </label>
+          ))}
         </div>
+        {pickLoading && <p className="mt-2 text-[0.65rem] text-slate-500" role="status">Loading scenario…</p>}
         {loadError && <p className="mt-2 text-[0.65rem] leading-4 text-red-300" role="alert">{loadError}</p>}
       </div>
 

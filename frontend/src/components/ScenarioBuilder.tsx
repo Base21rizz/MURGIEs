@@ -394,33 +394,43 @@ export function ScenarioBuilder({
         </div>
       )}
 
-      {/* Pick a scenario (radio) — the fixture doc is fetched read-only from the API */}
+      {/* Step 1 — pick a scenario (radio); the fixture doc is fetched read-only from the API */}
       <div className="rounded-lg border border-white/[0.07] bg-[#111214] p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs font-medium text-slate-300">1 · Pick a scenario</p>
+          <p className="text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-slate-200">
+            <span className="mr-2 rounded bg-cyan-300/10 px-1.5 py-0.5 font-mono text-[0.6rem] text-cyan-300">Step 1</span>
+            Choose the incident to replay
+          </p>
           {baseDoc && <span className="font-mono text-[0.62rem] text-slate-500">{sourceName} loaded</span>}
         </div>
-        <p className="mt-1 text-[0.65rem] leading-4 text-slate-500">Selecting a scenario loads its RAW, unchanged fixture document (read-only from the API) and analyzes the original automatically. Edits below happen on a deep copy in the browser.</p>
-        <div className="scrollbar-subtle mt-2.5 grid max-h-44 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
-          {scenarios.map((scenario) => (
-            <label
-              key={scenario.id}
-              className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 transition ${baseDoc && sourceName.startsWith(`${scenario.id} ·`) ? 'border-cyan-300/40 bg-cyan-300/[0.06]' : 'border-white/[0.07] bg-[#0d131c] hover:border-white/20'}`}
-            >
-              <input
-                type="radio"
-                name="builder-scenario"
-                checked={sourceName.startsWith(`${scenario.id} ·`)}
-                onChange={() => void pickScenario(scenario.id, scenario.title)}
-                className="h-3.5 w-3.5 shrink-0 accent-cyan-300"
-                aria-label={`Load scenario ${scenario.id}`}
-              />
-              <span className="min-w-0">
-                <span className="block font-mono text-[0.65rem] font-bold text-cyan-200">{scenario.id}</span>
-                <span className="block truncate text-[0.68rem] text-slate-300">{scenario.title}</span>
-              </span>
-            </label>
-          ))}
+        <p className="mt-1 text-[0.65rem] leading-4 text-slate-500">Each option is a real, shipped incident fixture. Selecting one loads its raw document (read-only from the API), analyzes the original, and syncs the Main Dashboard. Edits below happen on a deep copy in the browser.</p>
+        <div className="scrollbar-subtle mt-2.5 grid max-h-52 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+          {scenarios.map((scenario) => {
+            const selected = sourceName.startsWith(`${scenario.id} ·`);
+            return (
+              <label
+                key={scenario.id}
+                className={`group flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 transition ${selected ? 'border-cyan-300/40 bg-cyan-300/[0.06]' : 'border-white/[0.07] bg-[#0d131c] hover:border-white/25'}`}
+              >
+                <input
+                  type="radio"
+                  name="builder-scenario"
+                  checked={selected}
+                  onChange={() => void pickScenario(scenario.id, scenario.title)}
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-cyan-300"
+                  aria-label={`Load scenario ${scenario.id}: ${scenario.title}`}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="rounded bg-white/[0.06] px-1.5 py-px font-mono text-[0.6rem] font-bold text-cyan-200">{scenario.id}</span>
+                    <span className="rounded border border-white/[0.07] px-1 text-[0.55rem] uppercase tracking-wider text-slate-500">{scenario.part === 'I' ? 'Part I · config' : 'Part II · correlation'}</span>
+                  </span>
+                  <span className="mt-1 block truncate text-xs font-medium text-slate-200">{scenario.title}</span>
+                  <span className="mt-0.5 block line-clamp-2 text-[0.62rem] leading-4 text-slate-500">{scenario.description}</span>
+                </span>
+              </label>
+            );
+          })}
         </div>
         {pickLoading && <p className="mt-2 text-[0.65rem] text-slate-500" role="status">Loading scenario…</p>}
         {loadError && <p className="mt-2 text-[0.65rem] leading-4 text-red-300" role="alert">{loadError}</p>}
@@ -429,6 +439,11 @@ export function ScenarioBuilder({
       {baseDoc && workingDoc && (
         <>
           {/* Controls */}
+          {/* Step 2 — mutate the working copy */}
+          <p className="mt-1 text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-slate-200">
+            <span className="mr-2 rounded bg-cyan-300/10 px-1.5 py-0.5 font-mono text-[0.6rem] text-cyan-300">Step 2</span>
+            Mutate the scenario copy
+          </p>
           <div className="grid gap-3 lg:grid-cols-2">
             <div className="rounded-lg border border-white/[0.07] bg-[#111214] p-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -546,17 +561,21 @@ export function ScenarioBuilder({
 
           {rangeError && <p className="rounded-lg border border-red-400/30 bg-red-400/[0.07] px-3.5 py-2.5 text-xs text-red-200" role="alert">{rangeError}</p>}
 
-          {/* Analyze */}
+          {/* Step 3 — analyze & compare */}
+          <p className="mt-1 text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-slate-200">
+            <span className="mr-2 rounded bg-cyan-300/10 px-1.5 py-0.5 font-mono text-[0.6rem] text-cyan-300">Step 3</span>
+            Analyze &amp; compare
+          </p>
           <div className="flex flex-wrap items-center gap-3 rounded-lg border border-white/[0.07] bg-[#111214] p-3.5">
             <button
               type="button"
               onClick={() => void analyze()}
               disabled={analyzing}
-              className="h-9 rounded-lg bg-cyan-300 px-4 text-xs font-bold text-[#061014] shadow-lg shadow-cyan-950/30 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+              className="h-10 rounded-lg bg-cyan-300 px-5 text-xs font-bold uppercase tracking-wider text-[#061014] shadow-lg shadow-cyan-950/30 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
             >
-              {analyzing ? 'Analyzing…' : 'Analyze'}
+              {analyzing ? 'Analyzing…' : 'Analyze edited scenario'}
             </button>
-            <p className="text-[0.65rem] leading-4 text-slate-500">Posts the edited deep copy to <span className="font-mono">POST /api/analyze</span>. The browser never computes decisions or percentages — only API fields are shown.</p>
+            <p className="min-w-0 flex-1 text-[0.65rem] leading-4 text-slate-500">Posts the edited deep copy to <span className="font-mono">POST /api/analyze</span> and opens the decision on the Main Dashboard. The browser never computes decisions or percentages — only API fields are shown.</p>
           </div>
 
           {/* Read-only diff */}

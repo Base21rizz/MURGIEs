@@ -1,0 +1,20 @@
+[2026-12-05T01:31:11Z] chaos kill drill starting (python 3.10.11, pid 25428)
+[2026-12-05T01:31:11Z] repo root: C:\Users\mufasa\Desktop\CODE\murg\MURGIEs
+[2026-12-05T01:31:11Z] shared fresh WAL database: C:\Users\mufasa\AppData\Local\Temp\chabagan-chaos-2w4_w3mz\chaos.db
+[2026-12-05T01:31:11Z] instance A spawned on 127.0.0.1:50133 (pid 2440)
+[2026-12-05T01:31:11Z] instance B spawned on 127.0.0.1:50134 (pid 23868)
+[2026-12-05T01:31:14Z] PASS: instance A healthy (port 50133)
+[2026-12-05T01:31:14Z] PASS: instance B healthy (port 50134)
+[2026-12-05T01:31:14Z] PASS: incident created on instance A (POST /incidents -> 201)
+[2026-12-05T01:31:14Z] PASS: incident visible on instance B (shared WAL store) (GET /incidents on port 50134 lists INC-000001)
+[2026-12-05T01:31:14Z] killing instance A (pid 2440) mid-incident
+[2026-12-05T01:31:14Z] instance A terminated (pid 2440, exit code 1); last output: INFO:     Uvicorn running on http://127.0.0.1:50133 (Press CTRL+C to quit) | INFO:     127.0.0.1:50140 - "GET /api/health HTTP/1.1" 200 OK | INFO:     127.0.0.1:50142 - "POST /incidents HTTP/1.1" 201 
+[2026-12-05T01:31:14Z] PASS: instance B still lists incidents after the kill (1 incident(s) listed)
+[2026-12-05T01:31:14Z] PASS: the drill incident survived the kill on B (INC-000001)
+[2026-12-05T01:31:14Z] PASS: incident history readable on instance B (GET /incidents/INC-000001/history -> 200)
+[2026-12-05T01:31:14Z] incident history on B: 1 event(s)
+[2026-12-05T01:31:14Z] worker spawned (pid 17636); waiting for its exit
+[2026-12-05T01:31:15Z] worker exited on its own with code 0 before the kill; its death was still observed live
+[2026-12-05T01:31:15Z] PASS: instance B healthy after the worker death (GET /api/health -> 200)
+[2026-12-05T01:31:15Z] instance B (teardown) terminated (pid 23868, exit code 1); last output: INFO:     127.0.0.1:50144 - "GET /incidents HTTP/1.1" 200 OK | INFO:     127.0.0.1:50145 - "GET /incidents/INC-000001/history HTTP/1.1" 200 OK | INFO:     127.0.0.1:50146 - "GET /api/health HTTP/1.1" 
+[2026-12-05T01:31:15Z] temp database and WAL sidecars deleted

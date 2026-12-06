@@ -14,6 +14,7 @@ stays in charge of every decision that matters. Kolapata Pay Ltd. and every
 person, service and record in it are hypothetical — a fictional payments
 company we built so the chaos would have somewhere safe to happen.
 
+- **Live demo for viewers (no setup):** [cha-bagan showcase on GitHub Pages](https://base21rizz.github.io/MURGIEs/) — the full command center UI running on its bundled demo data: pick any scenario A–R, hit **Run Incident**, drive the L0–L3 autonomy slider, engage the Kill Switch. (The offline copy is [`showcase/index.html`](showcase/index.html) — just open it in a browser. With the real backend started, the same UI runs live; the showcase is the frontend on demo mode only.)
 - Statement: [`statement/CHA-BAGAN-OPS-AI-statement.pdf`](statement/CHA-BAGAN-OPS-AI-statement.pdf) — Part I + Part II (§17 takes precedence)
 - Demo script: [`docs/DEMO.md`](docs/DEMO.md) · Evidence (real command outputs): [`docs/EVIDENCE.md`](docs/EVIDENCE.md)
 - Architecture: [`docs/C4.md`](docs/C4.md) · Decisions: [`docs/adr/`](docs/adr/) (5 ADRs)

@@ -1,16 +1,43 @@
 # CHA-BAGAN OPS AI — Kolapata Pay's Incident Command Center
 
-**Agentic AI Incident Commander for a Service Mesh** (AI Builders Hackathon
-2026, Grand Finale — primary track *Agentic AI & Autonomous Systems*, domain
-FinTech). In a Sylhet tea garden (*cha bagan*) the **sardar** runs the daily
-work while the **owner** makes the big decisions: this platform is the
+> **Built at the AI Builders Hackathon 2026 — Grand Finale**, primary track
+> *Agentic AI & Autonomous Systems*, domain FinTech. Four of us, one long
+> weekend (4–5 Dec 2026), 75 commits, and a shared belief: an AI that touches
+> production should ask permission before it acts.
+
+In a Sylhet tea garden (*cha bagan*) the **sardar** runs the daily work while
+the **owner** makes the big decisions. That image stuck with us from the first
+hour of the hackathon, and it became the whole design: this platform is the
 sardar — a bounded agent that measures, attributes, proposes and executes
-*inside guardrails*, always under human control. Kolapata Pay Ltd. and every
-person, service and record in it are hypothetical.
+*inside guardrails*, always under human control. The owner (you, the operator)
+stays in charge of every decision that matters. Kolapata Pay Ltd. and every
+person, service and record in it are hypothetical — a fictional payments
+company we built so the chaos would have somewhere safe to happen.
 
 - Statement: [`statement/CHA-BAGAN-OPS-AI-statement.pdf`](statement/CHA-BAGAN-OPS-AI-statement.pdf) — Part I + Part II (§17 takes precedence)
 - Demo script: [`docs/DEMO.md`](docs/DEMO.md) · Evidence (real command outputs): [`docs/EVIDENCE.md`](docs/EVIDENCE.md)
 - Architecture: [`docs/C4.md`](docs/C4.md) · Decisions: [`docs/adr/`](docs/adr/) (5 ADRs)
+
+## Why we built it
+
+Every on-call engineer knows the 3 AM feeling: an alert fires, a dashboard
+goes red, and someone has to guess *which* change broke the service — then
+decide whether to trust a script (or an AI) to fix it. We wanted to build the
+thing we'd actually want on-call with us: an agent that
+
+- shows its math — excludes canary and mesh-rejected traffic from the SLO
+  **and proves the exclusions on screen**, rather than waving at a burn rate;
+- points at the culprit with evidence — object, field, previous→current
+  value, commit, author — from **mechanism and timestamps, never record IDs**,
+  because identifiers get renamed and re-seeded;
+- never acts above its authority — a safety chain of named guards decides
+  what it may touch, and a human approves everything that isn't a safe,
+  reversible, idempotent fix;
+- refuses to lie — `RESOLVED` only on *observed* recovery, never invented
+  percentages, never model-stated confidence dressed up as probability.
+
+That last one became our team rule of thumb during the hackathon: **when in
+doubt, hold for a human.** It's stamped all over the code.
 
 ## What it is
 
@@ -32,6 +59,48 @@ Verdict vocabulary: `HEALTHY · NEEDS_REVIEW · HOLD_FOR_HUMAN_APPROVAL ·
 ESCALATE_TO_HUMAN · RESOLVED`, plus a plain-English `ai_summary` built
 only from verified facts. The engine never raises and never invents
 evidence, percentages or confidences.
+
+## How the hackathon went (the honest version)
+
+We split into four lanes on day one and never crossed the lines — every
+teammate committed from their own GitHub account on their own branch, so the
+history itself is the work log:
+
+| Teammate | Branch | What they owned |
+|---|---|---|
+| muftifaiyazshamim | `feat/person1-core` | the pure-Python decision engine in `core/`, the 5 guardrails, C4 + 5 ADRs, freeze docs |
+| FazlulHaqueRazaChowdhury | `feat/person2-tests` | the `tests/` suites (architecture, guardrails, errata, judge-chaos inputs), seed script, and the mutation tester shipped at handoff |
+| ajwadhussain-shadman | `feat/person3-backend` | FastAPI + the SQLite-WAL store, LLM-optional summarizer, BYOK keys, the custom-scenario API |
+| Shoumik Islam | `feat/person4-frontend` | the React command center — 3D stage, autonomy slider, kill switch, the Custom Scenario Lab |
+
+Some moments from the commit log we're fond of:
+
+- `4aca695 — "Readme added"` — day one, before there was anything to read
+  about. Every hackathon starts exactly like this.
+- `43d689e — "feat(person4): rope-tension tangle alarm"` — yes, the tea-garden
+  metaphor made it into the UI as an actual alarm. When the *sardar* keeps
+  re-tying the same knot (a repeat-fix loop), the rope tension tangles and the
+  agent stops and escalates instead of thrashing.
+- `e99bff4 — "restore the Vite app entry that commit 20aed44 replaced with
+  the neon demo page"` — the night we briefly shipped a neon demo instead of
+  a frontend, and caught it before QA did. Own your accidents.
+- `ae8f3a5 — "fix(qa): code-freeze hardening"` — one marathon commit message
+  that wired the whole system together the morning of the freeze: core into
+  API and tests, the §12 action API, kill switch, Python 3.10 compat, pinned
+  deps. The freeze was at 8:00 AM; that commit *was* the sunrise.
+- `6110860 — "lab state survives tab switches"` — the small UX bug that
+  mattered more than any feature: judges click around, and losing your work
+  on a tab switch is unforgivable.
+
+What we used, end to end: **Python 3.11+ (stdlib-only core), FastAPI +
+Uvicorn + Pydantic v2, SQLite in WAL mode** as the event/idempotency store,
+**React 19 + Vite + TypeScript + Tailwind + three.js** for the command
+center, **pytest + ruff** as the quality gate, an optional **Gemini BYOK**
+call through plain stdlib `urllib` for the Sardar briefing (with a
+deterministic rules fallback when no key is present), and **NGINX** as the
+two-instance load-balancer template. No agent frameworks, no provider SDKs,
+no shortcuts — the anti-cheat rule said meaningful custom code, and we took
+it as a point of pride.
 
 ## Architecture
 
@@ -119,7 +188,9 @@ change; plant the Q injection → flagged as evidence, verdict unchanged.
 
 ## AI approach
 
-**Bounded agent, rules-first.** All verdicts come from the deterministic
+**Bounded agent, rules-first — this was our biggest bet.** It's tempting at a
+hackathon to let the LLM be the brain and hope it behaves. We did the
+opposite: all verdicts come from the deterministic
 core; the LLM (optional Gemini) only dresses the verified decision in a
 "Sardar Summary" and is fenced: untrusted telemetry is wrapped in
 `<untrusted_telemetry_data>` delimiters and HTML-escaped; model claims of
@@ -176,12 +247,10 @@ All are MIT/Apache-licensed open source; no shadcn/ui or Recharts
 
 ## Team lanes
 
-| Member | Branch | Lane |
-|---|---|---|
-| Person 1 | `feat/person1-core` | pure `core/` engine, guardrails, docs |
-| Person 2 | `feat/person2-tests` | `tests/`, `scripts/` (suites, chaos drill, mutation tester handoff) |
-| Person 3 | `feat/person3-backend` | `backend/` (api, worker, adapters) |
-| Person 4 | `feat/person4-frontend` | `frontend/` (theme, cards, autonomy/kill-switch UI) |
+The four-lane table above [in *How the hackathon went*](#how-the-hackathon-went-the-honest-version)
+is the real one — those branches and those accounts are in the commit history,
+which is exactly what the teamwork marks were for: every member can explain
+every line in their own lane.
 
 Integration branch: `qa/code-freeze`; final state merged to `main`.
 
@@ -215,6 +284,15 @@ Integration branch: `qa/code-freeze`; final state merged to `main`.
 
 ## Freeze record
 
+The clock we raced: repo unpacked 4 Dec (`febf260 — "Initial setup: unpack
+hackathon starter pack and team folders"`), code frozen **5 Dec 2026,
+08:00 +06:00**.
+
 - Frozen **code** state: `258494a` (every EVIDENCE claim was produced against it)
 - Freeze documentation commit: `2f555d0`
 - Closing commit + **`freeze-final`** tag: see `git describe --tags` on `main`
+
+---
+
+*Built with too much cha, four teammates in four lanes, and one rule we never
+broke: the agent proposes, the human disposes.*
